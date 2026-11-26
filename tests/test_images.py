@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import re
+from dataclasses import replace
 
 import pytest
 
@@ -406,9 +408,21 @@ async def test_set_photo_from_base64_stores_and_returns_token():
     assert result["frase"] == "Foto guardada." and result["hecho"] is True
     assert fake.images[5] == PNG
     # The file name is built from the part and the detected type, never taken from the person.
-    assert fake.parts[5].image == "/media/part_images/5_5.png"
+    assert re.fullmatch(r"/media/part_images/5_5_[0-9a-f]{8}\.png", fake.parts[5].image)
     assert fake.media[fake.parts[5].image] == (PNG, "image/png")
     assert version_token(fake.parts[5]) != ""
+
+
+async def test_two_uploads_of_the_same_type_get_different_file_names():
+    # InvenTree keeps the name it is given (verified live), so a replacement with the same name would keep the same
+    # path and the card's version token would never change.
+    fake = _inventory()
+    await set_part_photo(fake, 5, data=PNG, url=None, remove=False, fetch=_no_fetch)
+    first = fake.parts[5].image
+    await set_part_photo(fake, 5, data=PNG, url=None, remove=False, fetch=_no_fetch)
+    second = fake.parts[5].image
+    assert first != second
+    assert version_token(replace(_part(), image=first)) != version_token(replace(_part(), image=second))
 
 
 async def test_set_photo_from_url_uses_fetch():
@@ -422,7 +436,8 @@ async def test_set_photo_from_url_uses_fetch():
     result = await set_part_photo(fake, 5, data=None, url="https://img.example/x.png", remove=False, fetch=fetch)
     assert asked == ["https://img.example/x.png"]
     assert result["frase"] == "Foto guardada." and result["hecho"] is True
-    assert fake.parts[5].image == "/media/part_images/5_5.jpg"  # judged by the bytes, not by the .png in the URL
+    # judged by the bytes, not by the .png in the URL
+    assert re.fullmatch(r"/media/part_images/5_5_[0-9a-f]{8}\.jpg", fake.parts[5].image)
     assert fake.media[fake.parts[5].image][1] == "image/jpeg"
 
 

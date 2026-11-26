@@ -18,6 +18,7 @@ import binascii
 import hashlib
 import inspect
 import ipaddress
+import secrets
 from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
@@ -221,8 +222,8 @@ async def fetch_remote_image(url: str, *, resolve, open_url, timeout: float = FE
 def version_token(part) -> str:
     """A short opaque tag for the card's picture URL: "" without a photo, else 8 hex digits of a hash of the path.
 
-    InvenTree names a new upload differently, so the token changes whenever the photo does and a cached picture is
-    never shown stale. The path itself never leaves Home Assistant.
+    `set_part_photo` gives every upload a new file name, so the token changes whenever the photo does and a cached
+    picture is never shown stale. The path itself never leaves Home Assistant.
     """
     if not part.image:
         return ""
@@ -257,7 +258,9 @@ async def set_part_photo(
         if url is not None:
             data = await fetch(url)
         content_type, extension = validate_image(data)
-        await api.set_part_image(part_pk, data, f"{part_pk}.{extension}", content_type)
+        # InvenTree keeps the file name it is given (checked live on 1.7.3), so a replacement under the same name would
+        # keep the same path and the version token would not change: a short random part makes every upload new.
+        await api.set_part_image(part_pk, data, f"{part_pk}_{secrets.token_hex(4)}.{extension}", content_type)
     except ImageError as err:
         return {"frase": err.phrase, "hecho": False}
     except InvenTreeError:

@@ -242,9 +242,8 @@ class InvenTreeClient:
         await self._request_multipart("PATCH", f"/api/part/{pk}/", form, _UPLOAD_TIMEOUT)
 
     async def clear_part_image(self, pk: int) -> None:
-        # TODO(Task 8): the request InvenTree accepts for removing a photo is verified there against a
-        # throwaway part. If PATCH {"image": null} leaves the image in place, switch to a multipart
-        # PATCH with image="" (via _request_multipart) and record here which one worked.
+        # Verified live on InvenTree 1.7.3 (API 570) with a throwaway part: PATCH {"image": null} removes the photo
+        # (the part then reads image=null and the placeholder thumbnail). No multipart request is needed.
         await self._request("PATCH", f"/api/part/{pk}/", json={"image": None})
 
     # Categories
