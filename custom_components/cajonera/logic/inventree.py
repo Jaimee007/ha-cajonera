@@ -11,6 +11,7 @@ docs; if an installed version differs, adapt the mapping here only.
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import aiohttp
@@ -89,6 +90,18 @@ def _category(d: dict) -> Category:
 
 
 MEDIA_PREFIX = "/media/part_images/"
+# Plain file names only. Anything that yarl would decode or normalize (%2e%2e, backslash, ?, #, ;, "//")
+# could turn the path into another InvenTree address fetched with the token attached.
+_MEDIA_PATH = re.compile(r"/media/part_images/[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*")
+
+
+def _media_path_ok(path: str) -> bool:
+    """True only for a plain file path under /media/part_images/ (no dot segments, no encoding tricks)."""
+    if not _MEDIA_PATH.fullmatch(path) or ".." in path:
+        return False
+    return all(segment != "." for segment in path.split("/"))
+
+
 _MEDIA_TIMEOUT = aiohttp.ClientTimeout(total=10)
 _UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
@@ -209,7 +222,7 @@ class InvenTreeClient:
 
         Only /media/part_images/ is allowed and ".." is refused before any request goes out, so a
         crafted path cannot make the integration fetch other files with the token attached."""
-        if not path.startswith(MEDIA_PREFIX) or ".." in path:
+        if not _media_path_ok(path):
             raise InvenTreeError(f"refusing to fetch media path {path!r}")
         return await self._request_raw(path, _MEDIA_TIMEOUT, MAX_VIEW)
 

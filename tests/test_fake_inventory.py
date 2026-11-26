@@ -85,3 +85,19 @@ async def test_fake_fetch_media_unknown_path_and_failures_raise():
     inv.fail_on.add("set_part_image")
     with pytest.raises(InvenTreeError):
         await inv.set_part_image(5, b"abc", "foto.png", "image/png")
+
+
+async def test_fake_fetch_media_applies_the_same_path_guard():
+    inv = _inv()
+    inv.media["/media/part_images/../x.jpg"] = (b"x", "image/jpeg")
+    inv.media["/other/x.jpg"] = (b"x", "image/jpeg")
+    for path in ("/media/part_images/../x.jpg", "/other/x.jpg", "/media/part_images/%2e%2e/x.jpg"):
+        with pytest.raises(InvenTreeError):
+            await inv.fetch_media(path)
+
+
+async def test_fake_set_image_on_part_without_photo_does_not_touch_empty_media_key():
+    inv = _inv()
+    inv.media[""] = (b"keep", "x")
+    await inv.set_part_image(5, b"abc", "a.png", "image/png")
+    assert inv.media[""] == (b"keep", "x")

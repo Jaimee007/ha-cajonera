@@ -417,6 +417,20 @@ async def test_fetch_media_returns_bytes_and_type(srv, client):
     "http://evil.example/media/part_images/a.jpg",
     "/media/part_images/../secret.jpg",
     "/media/part_images/a..jpg",
+    "/media/part_images/%2e%2e/%2e%2e/api/user/me/",
+    "/media/part_images/.%2e/x",
+    "/media/part_images/%2E%2E/x",
+    "/media/part_images/%2E%2E%2fx",
+    "/media/part_images/a%2fb.jpg",
+    "//host/media/part_images/a.jpg",
+    "/media/part_images//host/a.jpg",
+    "/media/part_images/?../a.jpg",
+    "/media/part_images/a.jpg?x=1",
+    "/media/part_images/a.jpg#frag",
+    "/media/part_images/a;b.jpg",
+    "/media/part_images/a\\b.jpg",
+    "/media/part_images/./a.jpg",
+    "/media/part_images/",
     "",
 ])
 async def test_fetch_media_refuses_other_paths_and_dotdot(srv, client, path):
@@ -472,3 +486,13 @@ async def test_fetch_media_aborts_streamed_body_above_limit(srv, client, monkeyp
         await client.fetch_media("/media/part_images/stream.jpg")
     monkeypatch.setattr("logic.inventree.MAX_VIEW", 180)
     assert (await client.fetch_media("/media/part_images/stream.jpg"))[0] == b"x" * 180
+
+
+@pytest.mark.parametrize("path", [
+    "/media/part_images/part_13_img.jpg",
+    "/media/part_images/thumbnails/abc.jpg.thumbnail.jpg",
+    "/media/part_images/my photo-1.png",
+])
+async def test_fetch_media_accepts_plain_nested_paths(srv, client, path):
+    srv.raw[path] = (200, b"img", "image/png", {})
+    assert await client.fetch_media(path) == (b"img", "image/png")

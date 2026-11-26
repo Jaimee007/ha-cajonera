@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 
-from logic.inventree import InvenTreeError
+from logic.inventree import InvenTreeError, _media_path_ok
 from logic.models import Category, Location, Part, StockItem
 from logic.naming import ROOT_LOCATION
 
@@ -178,6 +178,8 @@ class FakeInventory:
 
     async def fetch_media(self, path: str) -> tuple[bytes, str]:
         await self._io("fetch_media")
+        if not _media_path_ok(path):
+            raise InvenTreeError(f"refusing to fetch media path {path!r}")
         if path not in self.media:
             raise InvenTreeError(f"fake InvenTree has no media {path}")
         return self.media[path]
@@ -200,8 +202,9 @@ class FakeInventory:
 
     def _drop_media(self, pk: int) -> None:
         part = self.parts[pk]
-        self.media.pop(part.image, None)
-        self.media.pop(part.thumbnail, None)
+        for path in (part.image, part.thumbnail):
+            if path:
+                self.media.pop(path, None)
 
     async def categories(self) -> list[Category]:
         await self._io("categories")
