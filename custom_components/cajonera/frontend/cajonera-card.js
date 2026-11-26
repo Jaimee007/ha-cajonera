@@ -15,6 +15,7 @@
 const V = new URL(import.meta.url).search;
 const { createSequencer, debounceMs, defaultDrawer, fmtQty, litFromRows, minChars, parseQty, suggestionRows } = await import(`./cajonera-layout.js${V}`);
 const { LOW, MAP, NEW_CATEGORY, STYLE, byName, esc, viewMethods, withdrawKey } = await import(`./cajonera-views.js${V}`);
+const { createImageUrls } = await import(`./cajonera-images.js${V}`);
 
 const litKey = (lit) => `${lit.direcciones.join(",")}|${lit.bajos.join(",")}`;
 const BAD_QTY = "Dime una cantidad válida.";
@@ -62,6 +63,7 @@ class CajoneraCard extends HTMLElement {
     this._exists = null; // create screen: { pk, frase } after "Ya existe"
     // Everything typed survives re-renders: one value per [data-f] field, as strings.
     this._form = { q: "" };
+    this._images = createImageUrls((msg) => this._hass.callWS(msg)); // signed photo URLs, one signing per (part, size, version)
     this._focus = null; // { f, start, end } of the focused field
     this._wantFocus = null; // a field to focus on the next render
     this._prefilled = null; // { text, value } put into "cantidad" by "Actualizar a"
@@ -73,6 +75,8 @@ class CajoneraCard extends HTMLElement {
     root.addEventListener("change", (e) => this._onChange(e));
     root.addEventListener("keydown", (e) => this._onKey(e));
     root.addEventListener("submit", (e) => this._onSubmit(e));
+    // `error` does not bubble: capture it to catch every <img> without inline handlers.
+    root.addEventListener("error", (e) => this._onImageError(e), true);
   }
 
   setConfig(config) {
@@ -526,6 +530,18 @@ class CajoneraCard extends HTMLElement {
     this._render();
   }
 
+  // Re-read the sheet of part `pk` in place (screen and form untouched). For a photo change whose
+  // answer carried no `imagen` (the read-back failed): the sheet needs the new version token. Note that the
+  // `pieza` service lights the part's drawers on the cabinet, like opening the sheet does.
+  // Returns true when the sheet was replaced.
+  async _reloadSheet(pk) {
+    const fresh = await this._call("pieza", { pieza_pk: pk });
+    if (fresh?.pieza_pk !== pk || this._sheet?.pieza_pk !== pk) return false;
+    this._sheet = fresh;
+    this._render();
+    return true;
+  }
+
   // Create and edit
 
   async _loadCategories() {
@@ -708,6 +724,35 @@ class CajoneraCard extends HTMLElement {
     this._render();
   }
 
+  // Photos. The views draw a placeholder carrying data-img* for every photo whose URL is not signed yet;
+  // after each render the card signs them (de-duplicated by the cache) and swaps in the <img>. The swap
+  // only happens while that exact placeholder is still on screen: a re-render drew a new one (or the
+  // image from the cache), so a late answer for a row that is gone is dropped.
+
+  _resolveImages() {
+    this.shadowRoot.querySelectorAll("[data-img]:not(img)").forEach(async (el) => {
+      const { img: size, imgPk: pk, imgV: version } = el.dataset;
+      const url = await this._images.get(Number(pk), size, version);
+      if (!el.isConnected) return;
+      if (!url) return el.removeAttribute("data-img"); // no photo or signing failed: keep the placeholder
+      this._swap(el, size, Number(pk), version);
+    });
+  }
+
+  // A photo that does not load shows the placeholder, never a broken image.
+  _onImageError(e) {
+    const el = e.target;
+    if (el?.tagName !== "IMG" || el.dataset.img === undefined) return;
+    const { img: size, imgPk: pk, imgV: version } = el.dataset;
+    this._images.markBroken(Number(pk), size, version);
+    this._swap(el, size, Number(pk), version);
+  }
+
+  _swap(el, size, pk, version) {
+    el.insertAdjacentHTML("afterend", this._imageHtml(size, pk, version));
+    el.remove();
+  }
+
   // Events (delegated)
 
   _onClick(e) {
@@ -838,6 +883,7 @@ class CajoneraCard extends HTMLElement {
         </div>
       </ha-card>`;
     this._rendered = true;
+    this._resolveImages();
 
     if (this._focus) {
       const el = root.querySelector(`[data-f="${this._focus.f}"]`);
@@ -870,6 +916,7 @@ class CajoneraCard extends HTMLElement {
     if (!box) return this._render();
     box.innerHTML = this._sugsHtml();
     this.shadowRoot.querySelector('[data-f="q"]')?.setAttribute("aria-expanded", String(this._sugs.length > 0));
+    this._resolveImages();
   }
 }
 

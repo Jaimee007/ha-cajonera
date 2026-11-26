@@ -20,7 +20,7 @@ def _text(path: Path) -> str:
 
 
 def test_entry_and_views_have_no_static_relative_imports():
-    for name in ("cajonera-card.js", "cajonera-views.js"):
+    for name in ("cajonera-card.js", "cajonera-views.js", "cajonera-images.js"):
         assert not STATIC_RELATIVE_IMPORT.search(_text(FRONTEND / name)), name
 
 
@@ -31,10 +31,12 @@ def test_modules_import_their_siblings_with_the_entry_version():
         assert "new URL(import.meta.url).search" in source
         assert "await import(`./cajonera-layout.js${V}`)" in source
     assert "await import(`./cajonera-views.js${V}`)" in card
+    assert "await import(`./cajonera-images.js${V}`)" in card
 
 
-def test_layout_stays_a_leaf_module():
-    assert "import " not in re.sub(r"//.*", "", _text(FRONTEND / "cajonera-layout.js")).replace("import.meta", "")
+def test_layout_and_images_stay_leaf_modules():
+    for name in ("cajonera-layout.js", "cajonera-images.js"):
+        assert "import " not in re.sub(r"//.*", "", _text(FRONTEND / name)).replace("import.meta", ""), name
 
 
 def test_manifest_version_is_what_the_entry_url_gets():

@@ -118,6 +118,14 @@ export const STYLE = `
   .base { font-size: .7em; font-weight: 400; }
   .unplaced { color: var(--secondary-text-color); font-size: .9em; margin-top: 8px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .thumb, .noimg { flex: none; width: 48px; height: 48px; box-sizing: border-box; border-radius: 8px;
+    background: var(--secondary-background-color); }
+  .thumb { object-fit: contain; }
+  .noimg { display: inline-flex; align-items: center; justify-content: center; font-size: 22px; opacity: .55; }
+  .photobox { margin: 8px 0; }
+  .photo { display: block; max-width: 100%; max-height: 200px; object-fit: contain; border-radius: 8px;
+    background: var(--secondary-background-color); }
+  .noimg.big { width: 120px; height: 120px; font-size: 48px; }
   @media (max-width: 600px) { ${NARROW} }
   @container (max-width: 400px) { ${NARROW} }
 `;
@@ -173,6 +181,22 @@ export const viewMethods = {
     return `<h3>${esc(m.title)}</h3>${back}${phrase}${this._partRows(m.rows, m.showWhere, true)}`;
   },
 
+  // A part photo: the <img> once its URL is signed, otherwise the neutral placeholder. A placeholder whose URL
+  // is still to be signed carries data-img* so the card can swap it (see _resolveImages in the card); one for a
+  // part without photo, a failed signing or a photo that did not load carries nothing and stays.
+  // `size` is "mini" (thumbnail in a row) or "grande" (the sheet's photo). Keep every attribute data-img-*:
+  // the click handler only looks at data-act, data-sug and data-addr.
+  _imageHtml(size, pk, imagen) {
+    const big = size === "grande";
+    const url = this._images.peek(pk, size, imagen); // string: ready, null: none or broken, undefined: to sign
+    const ref = `data-img="${size}" data-img-pk="${Number(pk)}" data-img-v="${esc(imagen)}"`;
+    if (typeof url === "string") {
+      const alt = big ? esc(this._sheet?.nombre) : "";
+      return `<img class="${big ? "photo" : "thumb"}" src="${esc(url)}" alt="${alt}" loading="lazy" ${ref}>`;
+    }
+    return `<span class="${big ? "noimg big" : "noimg"}" aria-hidden="true" ${url === undefined ? ref : ""}>📦</span>`;
+  },
+
   _sugsHtml() {
     if (!this._sugs.length) return "";
     const items = this._sugs
@@ -181,7 +205,7 @@ export const viewMethods = {
         const attrs = `id="sug-${i}" data-sug="${i}" role="option" aria-selected="${hi}" class="${hi ? "hi" : ""}"`;
         if (r.crear) return `<li ${attrs}><span class="name crear">+ Crear «${esc(r.nombre)}»</span></li>`;
         const where = r.cajones?.length ? r.cajones.join(", ") : "sin cajón";
-        return `<li ${attrs}><span class="name">${esc(r.nombre)}${r.ipn ? ` <small>· ${esc(r.ipn)}</small>` : ""}</span>
+        return `<li ${attrs}>${this._imageHtml("mini", r.pieza_pk, r.imagen)}<span class="name">${esc(r.nombre)}${r.ipn ? ` <small>· ${esc(r.ipn)}</small>` : ""}</span>
           <span class="where">${esc(where)} · ${fmtQty(r.total)} uds</span></li>`;
       })
       .join("");
@@ -306,6 +330,7 @@ export const viewMethods = {
       : "";
     return `
       ${this._backBar(`<button type="button" class="secondary" data-act="editar">Editar</button>`)}
+      <div class="photobox">${this._imageHtml("grande", s.pieza_pk, s.imagen)}</div>
       <h2>${esc(s.nombre)}</h2>
       ${meta ? `<p class="meta">${meta}</p>` : ""}
       ${s.descripcion ? `<p class="desc">${esc(s.descripcion)}</p>` : ""}
