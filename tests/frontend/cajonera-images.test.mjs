@@ -155,3 +155,16 @@ test("resizeSize returns integers of at least 1 and honours a custom longest sid
   assert.deepEqual(resizeSize(10000, 1), { width: 1000, height: 1 });
   assert.deepEqual(resizeSize(400, 200, 100), { width: 100, height: 50 });
 });
+
+test("a callWS that throws synchronously returns null and the next get tries again", async () => {
+  let n = 0;
+  const callWS = (msg) => {
+    n += 1;
+    if (n === 1) throw new Error("hass not ready"); // not async: throws before returning a promise
+    return Promise.resolve({ path: `${msg.path}&authSig=ok` });
+  };
+  const urls = createImageUrls(callWS, { now: clock().now });
+  assert.equal(await urls.get(5, "mini", "ab12"), null);
+  assert.equal(await urls.get(5, "mini", "ab12"), "/api/cajonera/imagen/5/mini?v=ab12&authSig=ok");
+  assert.equal(n, 2);
+});

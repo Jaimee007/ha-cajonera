@@ -536,7 +536,11 @@ class CajoneraCard extends HTMLElement {
   // Returns true when the sheet was replaced.
   async _reloadSheet(pk) {
     const fresh = await this._call("pieza", { pieza_pk: pk });
-    if (fresh?.pieza_pk !== pk || this._sheet?.pieza_pk !== pk) return false;
+    if (fresh?.pieza_pk == null) return false;
+    // pieza lit the part's drawers by itself, even if the sheet moved on meanwhile: keep the lit state in sync.
+    this._litBySuggest = false;
+    this._selLit = false;
+    if (fresh.pieza_pk !== pk || this._sheet?.pieza_pk !== pk) return false;
     this._sheet = fresh;
     this._render();
     return true;

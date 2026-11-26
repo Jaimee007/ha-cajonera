@@ -41,11 +41,15 @@ export function createImageUrls(callWS, { now = Date.now, ttlMs = 50 * 60 * 1000
   async function sign(key, id, size, version) {
     const mine = generation;
     try {
-      const res = await callWS({
-        type: "auth/sign_path",
-        path: `/api/cajonera/imagen/${id}/${size}?v=${encodeURIComponent(version)}`,
-        expires: SIGN_SECONDS,
-      });
+      // Deferred a tick: a callWS that throws synchronously must reach the catch/finally below only after
+      // get() has stored this promise in `inflight`, or the entry would never be removed.
+      const res = await Promise.resolve().then(() =>
+        callWS({
+          type: "auth/sign_path",
+          path: `/api/cajonera/imagen/${id}/${size}?v=${encodeURIComponent(version)}`,
+          expires: SIGN_SECONDS,
+        }),
+      );
       const url = typeof res?.path === "string" && res.path ? res.path : null;
       if (url && mine === generation) store(key, url);
       return url;

@@ -330,7 +330,7 @@ export const viewMethods = {
       : "";
     return `
       ${this._backBar(`<button type="button" class="secondary" data-act="editar">Editar</button>`)}
-      <div class="photobox">${this._imageHtml("grande", s.pieza_pk, s.imagen)}</div>
+      ${s.imagen ? `<div class="photobox">${this._imageHtml("grande", s.pieza_pk, s.imagen)}</div>` : ""}
       <h2>${esc(s.nombre)}</h2>
       ${meta ? `<p class="meta">${meta}</p>` : ""}
       ${s.descripcion ? `<p class="desc">${esc(s.descripcion)}</p>` : ""}
