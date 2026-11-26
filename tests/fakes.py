@@ -38,6 +38,8 @@ class FakeInventory:
         self.created_parts: list[Part] = []
         self.created_categories: list[Category] = []
         self.patched: list[tuple[int, dict]] = []
+        self.images: dict[int, bytes] = {}  # part pk -> uploaded photo
+        self.media: dict[str, tuple[bytes, str]] = {}  # media path -> (bytes, content type)
         self._next_pk = 1000
 
     async def _io(self, name: str):
@@ -173,6 +175,33 @@ class FakeInventory:
         mapping = {"IPN": "ipn", "category": "category_pk", "minimum_stock": "minimum_stock"}
         self.parts[pk] = replace(self.parts[pk], **{mapping.get(k, k): v for k, v in fields.items()})
         self.patched.append((pk, dict(fields)))
+
+    async def fetch_media(self, path: str) -> tuple[bytes, str]:
+        await self._io("fetch_media")
+        if path not in self.media:
+            raise InvenTreeError(f"fake InvenTree has no media {path}")
+        return self.media[path]
+
+    async def set_part_image(self, pk: int, data: bytes, filename: str, content_type: str) -> None:
+        await self._io("set_part_image")
+        self._drop_media(pk)
+        self.images[pk] = data
+        image = f"/media/part_images/{pk}_{filename}"
+        thumbnail = f"/media/part_images/{pk}_{filename}.thumbnail.jpg"
+        self.media[image] = (data, content_type)
+        self.media[thumbnail] = (data, content_type)
+        self.parts[pk] = replace(self.parts[pk], image=image, thumbnail=thumbnail)
+
+    async def clear_part_image(self, pk: int) -> None:
+        await self._io("clear_part_image")
+        self._drop_media(pk)
+        self.images.pop(pk, None)
+        self.parts[pk] = replace(self.parts[pk], image="", thumbnail="")
+
+    def _drop_media(self, pk: int) -> None:
+        part = self.parts[pk]
+        self.media.pop(part.image, None)
+        self.media.pop(part.thumbnail, None)
 
     async def categories(self) -> list[Category]:
         await self._io("categories")

@@ -18,13 +18,37 @@ class FakeServer:
     def __init__(self):
         self.routes = {}  # (method, path) -> list of (status, payload) or callables
         self.requests = []  # (method, path, query dict, headers, json body)
+        self.multipart = []  # (method, path, {field: (filename, content type, bytes) or text})
+        self.raw = {}  # path -> (status, bytes, content type, extra headers) for non-JSON answers
 
     def add(self, method, path, payload=None, status=200, delay=0.0):
         self.routes.setdefault((method, path), []).append((status, payload, delay))
 
     async def handle(self, request: web.Request):
-        body = await request.json() if request.can_read_body else None
+        body = None
+        if request.can_read_body:
+            if request.content_type.startswith("multipart/"):
+                form = await request.post()
+                fields = {}
+                for name, value in form.items():
+                    if isinstance(value, web.FileField):
+                        fields[name] = (value.filename, value.content_type, value.file.read())
+                    else:
+                        fields[name] = value
+                self.multipart.append((request.method, request.path, fields))
+            else:
+                body = await request.json()
         self.requests.append((request.method, request.path, dict(request.query), dict(request.headers), body))
+        if request.method == "GET" and request.path == "/media/part_images/stream.jpg":
+            # No Content-Length: the size can only be enforced while reading chunks.
+            resp = web.StreamResponse(headers={"Content-Type": "image/jpeg"})
+            await resp.prepare(request)
+            for _ in range(3):
+                await resp.write(b"x" * 60)
+            return resp
+        if request.method == "GET" and request.path in self.raw:
+            status, data, content_type, headers = self.raw[request.path]
+            return web.Response(body=data, status=status, content_type=content_type, headers=headers)
         answers = self.routes.get((request.method, request.path))
         if not answers:
             return web.json_response({"detail": "not found"}, status=404)
@@ -365,3 +389,86 @@ async def test_new_write_endpoints_raise_inventree_error_on_http_error(srv, clie
 async def test_get_location_maps_name(srv, client):
     srv.add("GET", "/api/stock/location/7/", {"pk": 7, "name": "Nevera", "parent": None})
     assert await client.get_location(7) == Location(7, "Nevera", None)
+
+
+# Part photos
+
+async def test_part_maps_image_only_when_set(srv, client):
+    srv.add("GET", "/api/part/", [
+        {"pk": 1, "name": "A", "image": None, "thumbnail": "/static/img/blank_image.thumbnail.png"},
+        {"pk": 2, "name": "B", "image": "/media/part_images/a.jpg",
+         "thumbnail": "/media/part_images/a.thumbnail.jpg"},
+    ])
+    plain, photo = await client.search_parts("x")
+    assert (plain.image, plain.thumbnail) == ("", "")
+    assert (photo.image, photo.thumbnail) == ("/media/part_images/a.jpg", "/media/part_images/a.thumbnail.jpg")
+
+
+async def test_fetch_media_returns_bytes_and_type(srv, client):
+    srv.raw["/media/part_images/a.jpg"] = (200, b"\xff\xd8\xffdata", "image/jpeg", {})
+    assert await client.fetch_media("/media/part_images/a.jpg") == (b"\xff\xd8\xffdata", "image/jpeg")
+    ((_, _, _, headers, _),) = srv.requests
+    assert headers["Authorization"] == "Token abc"
+
+
+@pytest.mark.parametrize("path", [
+    "/media/other/a.jpg",
+    "/api/part/",
+    "http://evil.example/media/part_images/a.jpg",
+    "/media/part_images/../secret.jpg",
+    "/media/part_images/a..jpg",
+    "",
+])
+async def test_fetch_media_refuses_other_paths_and_dotdot(srv, client, path):
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media(path)
+    assert srv.requests == []
+
+
+async def test_fetch_media_401_and_oversize_raise(srv, client, monkeypatch):
+    srv.raw["/media/part_images/locked.jpg"] = (401, b"no", "text/plain", {})
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media("/media/part_images/locked.jpg")
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 100)
+    srv.raw["/media/part_images/big.jpg"] = (200, b"x" * 101, "image/jpeg", {})
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media("/media/part_images/big.jpg")
+    srv.raw["/media/part_images/ok.jpg"] = (200, b"x" * 100, "image/jpeg", {})
+    assert (await client.fetch_media("/media/part_images/ok.jpg"))[0] == b"x" * 100
+
+
+async def test_set_part_image_sends_multipart_image_field(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"pk": 7})
+    await client.set_part_image(7, b"\xff\xd8\xffdata", "foto.jpg", "image/jpeg")
+    ((method, path, fields),) = srv.multipart
+    assert (method, path) == ("PATCH", "/api/part/7/")
+    assert fields == {"image": ("foto.jpg", "image/jpeg", b"\xff\xd8\xffdata")}
+    ((_, _, _, headers, _),) = srv.requests
+    assert headers["Authorization"] == "Token abc"
+
+
+async def test_set_part_image_failure_raises(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"image": ["bad"]}, status=400)
+    with pytest.raises(InvenTreeError):
+        await client.set_part_image(7, b"x", "foto.jpg", "image/jpeg")
+
+
+async def test_clear_part_image_patches_null_image(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"pk": 7})
+    await client.clear_part_image(7)
+    ((method, path, _, _, body),) = srv.calls("PATCH")
+    assert (method, path, body) == ("PATCH", "/api/part/7/", {"image": None})
+
+
+async def test_clear_part_image_failure_raises(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"image": ["bad"]}, status=400)
+    with pytest.raises(InvenTreeError):
+        await client.clear_part_image(7)
+
+
+async def test_fetch_media_aborts_streamed_body_above_limit(srv, client, monkeypatch):
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 100)
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media("/media/part_images/stream.jpg")
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 180)
+    assert (await client.fetch_media("/media/part_images/stream.jpg"))[0] == b"x" * 180
