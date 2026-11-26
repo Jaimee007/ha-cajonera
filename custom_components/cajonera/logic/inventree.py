@@ -29,7 +29,17 @@ def _metadata_path(location_pk: int) -> str:
 
 
 class InvenTreeError(Exception):
-    """InvenTree could not be reached or answered with an error."""
+    """InvenTree could not be reached or answered with an error.
+
+    `status` is the HTTP status when InvenTree answered one (404 for an unknown part), None when it was not reached."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class MediaTooLarge(InvenTreeError):
+    """A media file is bigger than the caller's limit; it was not read past that limit."""
 
 
 def _results(data: Any) -> list[dict]:
@@ -126,7 +136,7 @@ class InvenTreeClient:
                 timeout=self._timeout,
             ) as resp:
                 if resp.status >= 400:
-                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}")
+                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}", status=resp.status)
                 if resp.status == 204:
                     return None
                 return await resp.json(content_type=None)
@@ -142,15 +152,15 @@ class InvenTreeClient:
                 self._base + path, headers=self._headers, timeout=timeout, allow_redirects=False
             ) as resp:
                 if resp.status != 200:
-                    raise InvenTreeError(f"GET {path}: HTTP {resp.status}")
+                    raise InvenTreeError(f"GET {path}: HTTP {resp.status}", status=resp.status)
                 if resp.content_length is not None and resp.content_length > limit:
-                    raise InvenTreeError(f"GET {path}: file larger than {limit} bytes")
+                    raise MediaTooLarge(f"GET {path}: file larger than {limit} bytes")
                 chunks: list[bytes] = []
                 size = 0
                 async for chunk in resp.content.iter_chunked(64 * 1024):
                     size += len(chunk)
                     if size > limit:
-                        raise InvenTreeError(f"GET {path}: file larger than {limit} bytes")
+                        raise MediaTooLarge(f"GET {path}: file larger than {limit} bytes")
                     chunks.append(chunk)
                 return b"".join(chunks), resp.content_type
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
@@ -164,7 +174,7 @@ class InvenTreeClient:
                 method, self._base + path, data=form, headers=self._headers, timeout=timeout
             ) as resp:
                 if resp.status >= 400:
-                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}")
+                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}", status=resp.status)
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise InvenTreeError(f"{method} {path}: {err!r}") from err
 

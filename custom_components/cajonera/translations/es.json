@@ -306,6 +306,28 @@
         }
       }
     },
+    "pieza_imagen": {
+      "name": "Foto de la pieza",
+      "description": "Pone la foto de una pieza a partir de una imagen subida o de un enlace, o la quita. Indica solo una de las tres cosas.",
+      "fields": {
+        "pieza_pk": {
+          "name": "Pieza",
+          "description": "Identificador de la pieza en InvenTree."
+        },
+        "imagen_base64": {
+          "name": "Imagen",
+          "description": "La imagen en texto base64 (JPEG, PNG, WebP o GIF, como mucho 5 MB)."
+        },
+        "url": {
+          "name": "Enlace",
+          "description": "Dirección http o https de una imagen en internet (no de la red de casa)."
+        },
+        "quitar": {
+          "name": "Quitar",
+          "description": "Quita la foto de la pieza."
+        }
+      }
+    },
     "voz": {
       "name": "Orden de voz",
       "description": "Una orden hablada (buscar, añadir, retirar o actualizar) con las mismas reglas que la tarjeta. Responde con una frase y, si falta algo, con una pregunta.",

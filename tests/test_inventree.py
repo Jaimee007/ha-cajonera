@@ -5,7 +5,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from logic.inventree import InvenTreeClient, InvenTreeError
+from logic.inventree import InvenTreeClient, InvenTreeError, MediaTooLarge
 from logic.models import Category, Location, Part, StockItem
 
 
@@ -496,3 +496,34 @@ async def test_fetch_media_aborts_streamed_body_above_limit(srv, client, monkeyp
 async def test_fetch_media_accepts_plain_nested_paths(srv, client, path):
     srv.raw[path] = (200, b"img", "image/png", {})
     assert await client.fetch_media(path) == (b"img", "image/png")
+
+
+async def test_http_error_carries_the_status(srv, client):
+    with pytest.raises(InvenTreeError) as err:
+        await client.get_part(404404)  # no route: the fake server answers 404
+    assert err.value.status == 404
+    srv.raw["/media/part_images/gone.jpg"] = (404, b"no", "text/plain", {})
+    with pytest.raises(InvenTreeError) as err:
+        await client.fetch_media("/media/part_images/gone.jpg")
+    assert err.value.status == 404
+
+
+async def test_connection_error_has_no_status():
+    async with aiohttp.ClientSession() as session:
+        client = InvenTreeClient(session, "http://127.0.0.1:1", "abc", timeout=1)
+        with pytest.raises(InvenTreeError) as err:
+            await client.get_part(1)
+    assert err.value.status is None
+
+
+async def test_oversize_media_raises_media_too_large(srv, client, monkeypatch):
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 100)
+    srv.raw["/media/part_images/big.jpg"] = (200, b"x" * 101, "image/jpeg", {})
+    with pytest.raises(MediaTooLarge):
+        await client.fetch_media("/media/part_images/big.jpg")
+    with pytest.raises(MediaTooLarge):
+        await client.fetch_media("/media/part_images/stream.jpg")  # no Content-Length: caught while reading
+    srv.raw["/media/part_images/locked.jpg"] = (401, b"no", "text/plain", {})
+    with pytest.raises(InvenTreeError) as err:
+        await client.fetch_media("/media/part_images/locked.jpg")
+    assert not isinstance(err.value, MediaTooLarge)

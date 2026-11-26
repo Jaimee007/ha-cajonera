@@ -59,6 +59,14 @@ def validate_image(data: bytes) -> tuple[str, str]:
         raise ImageError(_NOT_IMAGE)
     if len(data) > MAX_UPLOAD:
         raise ImageError(_TOO_BIG)
+    found = sniff_image(data)
+    if found is None:
+        raise ImageError(_NOT_IMAGE)
+    return found
+
+
+def sniff_image(data: bytes) -> tuple[str, str] | None:
+    """(content type, extension) from the first bytes, whatever the size; None when they are not a known picture."""
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg", "jpg"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -67,7 +75,7 @@ def validate_image(data: bytes) -> tuple[str, str]:
         return "image/gif", "gif"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp", "webp"
-    raise ImageError(_NOT_IMAGE)
+    return None
 
 
 def decode_base64_image(text: str) -> bytes:

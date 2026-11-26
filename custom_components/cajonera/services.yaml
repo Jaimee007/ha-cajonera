@@ -358,6 +358,30 @@ pieza_editar:
           step: any
           mode: box
 
+pieza_imagen:
+  fields:
+    pieza_pk:
+      required: true
+      example: 5
+      selector:
+        number:
+          min: 1
+          max: 100000000
+          mode: box
+    imagen_base64:
+      selector:
+        text:
+          multiline: true
+    url:
+      example: "https://example.com/tornillo.jpg"
+      selector:
+        text:
+          type: url
+    quitar:
+      example: false
+      selector:
+        boolean:
+
 voz:
   fields:
     accion:
