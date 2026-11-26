@@ -38,6 +38,8 @@ _REFUSED = "Esa dirección no es válida o no se puede usar."
 _NO_DOWNLOAD = "No he podido descargar la imagen."
 _SAVED = "Foto guardada."
 _REMOVED = "Foto quitada."
+_NOT_ACCEPTED = "InvenTree no ha aceptado la imagen."
+_REJECTED_STATUSES = frozenset({400, 413, 415})  # InvenTree answered, and refused the file itself
 
 ONE_THING = "Indica una sola cosa: subir, enlazar o quitar la foto."
 REFUSED_URL = _REFUSED  # for a caller that has no fetcher to offer
@@ -263,6 +265,7 @@ async def set_part_photo(
         await api.set_part_image(part_pk, data, f"{part_pk}_{secrets.token_hex(4)}.{extension}", content_type)
     except ImageError as err:
         return {"frase": err.phrase, "hecho": False}
-    except InvenTreeError:
-        return {"frase": DOWN_PHRASE, "hecho": False}
+    except InvenTreeError as err:
+        # A refused file is not an outage: do not tell the person the inventory is down.
+        return {"frase": _NOT_ACCEPTED if err.status in _REJECTED_STATUSES else DOWN_PHRASE, "hecho": False}
     return {"frase": _SAVED, "hecho": True}

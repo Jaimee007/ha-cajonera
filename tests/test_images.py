@@ -10,6 +10,7 @@ import pytest
 from fakes import FakeInventory
 from logic.images import (MAX_UPLOAD, MAX_VIEW, ImageError, decode_base64_image, fetch_remote_image, is_public_ip,
                           set_part_photo, validate_image, version_token)
+from logic.inventree import InvenTreeError
 from logic.models import Part
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
@@ -490,5 +491,30 @@ async def test_set_photo_inventree_down():
     assert result == {"frase": "No puedo consultar el inventario ahora mismo.", "hecho": False}
     fake.fail_on = {"clear_part_image"}
     result = await set_part_photo(fake, 5, data=None, url=None, remove=True, fetch=_no_fetch)
+    assert result == {"frase": "No puedo consultar el inventario ahora mismo.", "hecho": False}
+
+
+
+@pytest.mark.parametrize("status", [400, 413, 415])
+async def test_set_photo_rejected_by_inventree_is_not_reported_as_down(status):
+    fake = _inventory()
+
+    async def reject(*args, **kwargs):
+        raise InvenTreeError("PATCH /api/part/5/: HTTP rejected", status=status)
+
+    fake.set_part_image = reject
+    result = await set_part_photo(fake, 5, data=PNG, url=None, remove=False, fetch=_no_fetch)
+    assert result == {"frase": "InvenTree no ha aceptado la imagen.", "hecho": False}
+
+
+@pytest.mark.parametrize("status", [None, 401, 404, 500, 502])
+async def test_set_photo_other_inventree_failures_still_say_down(status):
+    fake = _inventory()
+
+    async def fail(*args, **kwargs):
+        raise InvenTreeError("PATCH /api/part/5/: failed", status=status)
+
+    fake.set_part_image = fail
+    result = await set_part_photo(fake, 5, data=PNG, url=None, remove=False, fetch=_no_fetch)
     assert result == {"frase": "No puedo consultar el inventario ahora mismo.", "hecho": False}
 

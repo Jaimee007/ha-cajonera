@@ -51,14 +51,17 @@ loaded twice:
 
 ## Part photos
 
-Every part can have a photo, shown as a thumbnail in the search results and larger in the part sheet. Parts
-without one show a neutral icon.
+Every part can have a photo, shown as a thumbnail in the search results and larger in the part sheet. A part
+without a photo shows a neutral placeholder icon in the suggestions and in the edit form; the part sheet simply shows no
+picture.
 
 - **Upload:** in the edit or create screen choose **Subir foto** and take a picture with the phone camera or pick
   one from the gallery. The card shrinks it to about 1000 px before sending it.
 - **Paste a link:** choose **Usar enlace** and paste an address. Home Assistant downloads the picture itself. Only
   `http` and `https` are accepted, addresses on your own network (private, loopback and link-local) are refused, and
-  the picture can be at most 5 MB.
+  the picture can be at most 5 MB. The link is only checked to point at a public address: a public address that
+  routes back into your own network (your public IP or DDNS name with port forwarding or hairpin NAT) is accepted.
+  The downloaded bytes are only stored if they really are an image, and no credential is ever sent with the request.
 - **Remove:** choose **Quitar foto** on a part that has one.
 
 A photo change is saved at once (it is not part of the edit form's save button) and is stored in InvenTree as the part's
@@ -66,6 +69,16 @@ image. The browser never talks to InvenTree: photos are served through Home Assi
 `/api/cajonera/imagen/...`, behind Home Assistant's own login, using signed URLs that the card requests (valid for an
 hour). Home Assistant keeps a small in-memory cache, so a list of ten parts does not make twenty requests through
 the tunnel.
+
+Pasted photo links and uploaded pictures travel as service data, and Home Assistant's recorder keeps `call_service`
+events (10 days by default), so do not paste links that carry credentials. Excluding that event type from the recorder
+(`recorder: exclude: event_types: [call_service]`) is possible but too broad to recommend by default.
+
+Photos are cached in memory by file path. Replacing a photo from the card always works (each upload gets a new random
+file name), but replacing it in InvenTree's own web UI under the same file name keeps the old picture in Home Assistant
+until it restarts. A photo uploaded through InvenTree's own web UI whose file name contains characters other than
+letters, digits, dot, underscore, hyphen or space (for example accented letters) is not shown: the card falls back to
+the placeholder, silently. Photos uploaded from the card are always fine.
 
 Each photo you replace leaves the previous file in InvenTree's media directory; clean those up in InvenTree if space
 matters.
@@ -89,6 +102,9 @@ It should answer `404` (or `200` for a real file), never `302`, `401` or `403`. 
 shows the "no photo" icon and Home Assistant logs a warning once per run that begins with: "InvenTree did not serve part
 photos: its media files are not reachable with the API token". A proxy that answers `200` with an HTML login page, or
 answers other unusual statuses, only makes the photo show the "no photo" icon, without the warning.
+
+After fixing the proxy, reload the card's browser page: a photo that failed to load stays marked as broken for up to 50
+minutes.
 
 ## Services
 

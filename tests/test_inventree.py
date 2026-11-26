@@ -527,3 +527,61 @@ async def test_oversize_media_raises_media_too_large(srv, client, monkeypatch):
     with pytest.raises(InvenTreeError) as err:
         await client.fetch_media("/media/part_images/locked.jpg")
     assert not isinstance(err.value, MediaTooLarge)
+
+
+# The token must never reach an InvenTreeError text: Home Assistant logs it, and aiohttp's own exceptions
+# (ClientResponseError, TooManyRedirects) carry the request headers in their repr.
+SECRET = "s3cr3t-token-value"
+
+
+async def _malformed_server():
+    """A raw socket that answers every request with an HTTP response aiohttp refuses to parse."""
+
+    async def handle(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", server.close
+
+
+async def _redirect_loop_server():
+    async def loop(request):
+        raise web.HTTPTemporaryRedirect(request.path)  # 307 keeps the method and the body
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", loop)
+    server = TestServer(app)
+    await server.start_server()
+    return str(server.make_url("")).rstrip("/"), server.close
+
+
+@pytest.fixture(params=[_malformed_server, _redirect_loop_server], ids=["malformed", "redirect-loop"])
+async def misbehaving_base(request):
+    base, close = await request.param()
+    yield base
+    result = close()
+    if asyncio.iscoroutine(result):
+        await result
+
+
+_OPERATIONS = {
+    "get_part": lambda c: c.get_part(1),
+    "fetch_media": lambda c: c.fetch_media("/media/part_images/a.jpg"),
+    "set_part_image": lambda c: c.set_part_image(1, b"x", "a.jpg", "image/jpeg"),
+    "clear_part_image": lambda c: c.clear_part_image(1),
+}
+
+
+@pytest.mark.parametrize("operation", sorted(_OPERATIONS))
+async def test_error_text_never_carries_the_token(misbehaving_base, operation):
+    base = misbehaving_base
+    async with aiohttp.ClientSession() as session:
+        client = InvenTreeClient(session, base, SECRET, timeout=2)
+        with pytest.raises(InvenTreeError) as err:
+            await _OPERATIONS[operation](client)
+    assert SECRET not in str(err.value)
+    assert SECRET not in repr(err.value)
+    assert "Authorization" not in str(err.value)

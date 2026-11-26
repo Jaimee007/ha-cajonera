@@ -139,7 +139,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     simulator.add_listener(on_change)
     hass.data[DOMAIN] = cajonera
     photos = PartPhotos(api)
-    hass.http.register_view(CajoneraImageView(photos))
 
     async def tick(_now=None) -> None:
         await cajonera.tick()
@@ -150,6 +149,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     _register_services(hass, cajonera, photos)
     await _register_card(hass)
+    # Last and guarded: a photo view that cannot be registered must never stop voice or the other services.
+    try:
+        hass.http.register_view(CajoneraImageView(photos))
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Could not register the part photo view")
     hass.async_create_task(async_load_platform(hass, "sensor", DOMAIN, {}, config))
     return True
 

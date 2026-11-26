@@ -677,7 +677,8 @@ class CajoneraCard extends HTMLElement {
       if (plan.kind !== "none") {
         const photo = plan.kind === "file" ? { imagen_base64: plan.file.base64 } : { url: plan.url };
         const done = await this._call("pieza_imagen", { pieza_pk: res.pieza_pk, ...photo }, "crear");
-        if (!done?.hecho) this._toast(PHOTO_NOT_SAVED); // the part stays created either way
+        // The part stays created either way. When the call threw, `_call` already toasted its "maybe saved" message.
+        if (done && !done.hecho) this._toast(`${PHOTO_NOT_SAVED} ${done.frase ?? ""}`.trim());
       }
       this._createFile = null;
       await this._openPart(res.pieza_pk); // its sheet carries the new photo's version token

@@ -118,6 +118,14 @@ _UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=20)
 _PART_UPDATE_FIELDS = frozenset({"name", "description", "category", "keywords", "IPN", "minimum_stock"})
 
 
+def _failure_detail(err: BaseException) -> str:
+    """Text for an InvenTreeError that is safe to log. Never `repr(err)`: aiohttp's ClientResponseError and
+    TooManyRedirects print the request headers, and those carry the InvenTree token."""
+    if isinstance(err, aiohttp.ClientResponseError):
+        return f"HTTP {err.status}"
+    return type(err).__name__
+
+
 class InvenTreeClient:
     def __init__(self, session: aiohttp.ClientSession, base_url: str, token: str, timeout: float = 3.0):
         self._session = session
@@ -142,7 +150,7 @@ class InvenTreeClient:
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             # ValueError: a 200 with a non-JSON body (login page, proxy error page).
-            raise InvenTreeError(f"{method} {path}: {err!r}") from err
+            raise InvenTreeError(f"{method} {path}: {_failure_detail(err)}") from err
 
     async def _request_raw(self, path: str, timeout: aiohttp.ClientTimeout, limit: int) -> tuple[bytes, str]:
         """GET a non-JSON file: (bytes, content type). The body is read in chunks and aborted above `limit`."""
@@ -164,7 +172,7 @@ class InvenTreeClient:
                     chunks.append(chunk)
                 return b"".join(chunks), resp.content_type
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            raise InvenTreeError(f"GET {path}: {err!r}") from err
+            raise InvenTreeError(f"GET {path}: {_failure_detail(err)}") from err
 
     async def _request_multipart(
         self, method: str, path: str, form: aiohttp.FormData, timeout: aiohttp.ClientTimeout
@@ -176,7 +184,7 @@ class InvenTreeClient:
                 if resp.status >= 400:
                     raise InvenTreeError(f"{method} {path}: HTTP {resp.status}", status=resp.status)
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            raise InvenTreeError(f"{method} {path}: {err!r}") from err
+            raise InvenTreeError(f"{method} {path}: {_failure_detail(err)}") from err
 
     # Parts
 
