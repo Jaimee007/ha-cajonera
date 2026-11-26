@@ -73,9 +73,9 @@ matters.
 ### Photos need InvenTree's media files to be reachable with the API token
 
 Home Assistant fetches `/media/part_images/...` from InvenTree with the same API token it uses for everything else.
-Uploading and removing photos goes through the API and works on any setup, but showing them needs the media files to
+Uploading and removing photos goes through the API and does not depend on the media proxy, but showing them needs the media files to
 be served to that token. On an InvenTree 1.7.3 behind a Cloudflare tunnel, a GET of a media file with a valid token
-answered `302 -> /web`: the reverse proxy serves media only to browser sessions. In that case no photo can be shown
+answered `302 -> /web`; most likely the reverse proxy serves media only to browser sessions. In that case no photo can be shown
 until the proxy forwards `/media/` to the InvenTree (or media) server for requests that carry the
 `Authorization: Token ...` header, or exempts `/media/part_images/` from the proxy's authentication.
 
@@ -85,9 +85,10 @@ To check it:
 curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Token <token>" https://<your-inventree>/media/part_images/does-not-exist.png
 ```
 
-It should answer `404` (or `200` for a real file), never `302` or `401`. When it does not work, the card simply shows
-the "no photo" icon and Home Assistant logs this warning once per run: "InvenTree did not serve part photos: its media
-files are not reachable with the API token".
+It should answer `404` (or `200` for a real file), never `302`, `401` or `403`. When it does not work, the card simply
+shows the "no photo" icon and Home Assistant logs a warning once per run that begins with: "InvenTree did not serve part
+photos: its media files are not reachable with the API token". A proxy that answers `200` with an HTML login page, or
+answers other unusual statuses, only makes the photo show the "no photo" icon, without the warning.
 
 ## Services
 
@@ -151,9 +152,14 @@ actions:
 
 Orders made by voice (`origen: voz`) are not repeated: Alexa already answered them.
 
-The event data are `origen` (`panel` or `voz`), `accion`, `pieza_pk`, `cantidad`, `cajon`, `frase` (the sentence to
-say or that was said) and `hecho` (`true` when the order was carried out). Voice orders also carry `texto`, what was
-asked. Counting a part below its minimum now says so in `frase` ("..., por debajo del mínimo de 20."), by voice and on
+The event data differ by origin:
+
+- Card (`origen: panel`): `accion`, `pieza` (the part name), `cajon` (the drawer name), `cantidad`, `frase` (the
+  sentence to say) and `hecho` (always `true`).
+- Voice (`origen: voz`): `accion`, `texto` (what was asked), `pieza_pk`, `cantidad`, `cajon` (as spoken), `frase` (what
+  Alexa answered) and `hecho` (`true` when the order was carried out).
+
+Counting a part below its minimum now says so in `frase` ("..., por debajo del mínimo de 20."), by voice and on
 the Echo.
 
 ## Development
