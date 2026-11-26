@@ -68,6 +68,7 @@ async def test_suggest_rows_have_drawers_and_total():
             "cajones": ["A1", "B1"],
             "direcciones": [16, 19],
             "bajo": False,
+            "imagen": "",
         }
     ]
 
@@ -129,6 +130,7 @@ async def test_part_sheet_sums_per_drawer_and_reports_outside():
             {"cajon": "A1", "direccion": 16, "cantidad": 13.0},
         ],
         "fuera": 10.0,
+        "imagen": "",
     }
 
 
@@ -356,3 +358,36 @@ async def test_create_category_down():
     f = fake()
     f.fail = True
     assert await create_category(f, "X", None) == {"frase": DOWN_PHRASE}
+
+
+async def test_suggest_and_sheet_carry_token_never_path():
+    from logic.images import version_token
+
+    with_photo = part(1, "Tornillo M3x8", total=5, image="/media/part_images/1_a.jpg",
+                      thumbnail="/media/part_images/1_a.jpg.thumbnail.jpg")
+    without = part(2, "Tornillo M3x10", total=5)
+    fake = FakeInventory([with_photo, without], [stock(1, 1, 5, 10), stock(2, 2, 5, 11)], [A1, A2])
+
+    rows = await suggest(fake, "tornillo", LOCS)
+    sheet = await part_sheet(fake, 1, LOCS)
+    sheet_without = await part_sheet(fake, 2, LOCS)
+
+    by_pk = {r["pieza_pk"]: r for r in rows}
+    assert by_pk[1]["imagen"] == version_token(with_photo) != ""
+    assert by_pk[2]["imagen"] == ""
+    assert sheet["imagen"] == version_token(with_photo)
+    assert sheet_without["imagen"] == ""
+
+    def values(node):
+        if isinstance(node, dict):
+            for v in node.values():
+                yield from values(v)
+        elif isinstance(node, (list, tuple)):
+            for v in node:
+                yield from values(v)
+        else:
+            yield node
+
+    for output in (rows, sheet, sheet_without):
+        for value in values(output):
+            assert "/media/" not in str(value) and "blank_image" not in str(value)

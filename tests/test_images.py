@@ -5,8 +5,10 @@ import base64
 
 import pytest
 
+from fakes import FakeInventory
 from logic.images import (MAX_UPLOAD, MAX_VIEW, ImageError, decode_base64_image, fetch_remote_image, is_public_ip,
-                          validate_image)
+                          set_part_photo, validate_image, version_token)
+from logic.models import Part
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
@@ -95,7 +97,8 @@ def test_base64_decoded_just_over_cap_is_refused():
 @pytest.mark.parametrize("ip", ["10.0.0.1", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "0.0.0.0",
                                 "::1", "fe80::1", "fc00::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "100.64.0.1",
                                 "224.0.0.1", "ff02::1", "ff0e::1", "255.255.255.255", "240.0.0.1", "::",
-                                "::7f00:1", "64:ff9b::7f00:1", "2002:7f00:1::1", "fe80::1%eth0", "not an ip", ""])
+                                "::7f00:1", "64:ff9b::7f00:1", "2002:7f00:1::1", "fe80::1%eth0", "not an ip", "",
+                                "fec0::1", "feff::1", "2606:4700:4700::1111%eth0", "2606:4700:4700::1111%1"])
 def test_is_public_ip_false(ip):
     assert is_public_ip(ip) is False
 
@@ -297,3 +300,180 @@ async def test_fetch_accepts_exactly_5mb():
     body = JPEG + b"\x00" * (MAX_UPLOAD - len(JPEG))
     net = Net(routes={"http://8.8.8.8/a.png": (200, None, body)})
     assert len(await net.fetch("http://8.8.8.8/a.png")) == MAX_UPLOAD
+
+
+# ---- hardening ------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url", ["http://8.8.8.8:0/a.png", "https://a.example:0/a.png"])
+async def test_fetch_refuses_port_zero(url):
+    net = Net(dns={"a.example": [PUBLIC]}, routes={})
+    with pytest.raises(ImageError) as err:
+        await net.fetch(url)
+    assert err.value.phrase == REFUSED
+    assert net.opened == []
+
+
+@pytest.mark.parametrize("url", [None, 42, b"http://8.8.8.8/a.png", ["http://8.8.8.8/a.png"]])
+async def test_fetch_non_string_url_is_a_refused_address(url):
+    net = Net(routes={})
+    with pytest.raises(ImageError) as err:
+        await net.fetch(url)
+    assert err.value.phrase == REFUSED
+    assert net.opened == []
+
+
+class _BadClose:
+    """A stream whose close always fails, to prove that failure never hides the real outcome."""
+
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def __aiter__(self):
+        return self._iter()
+
+    async def _iter(self):
+        yield self.body
+
+    async def aclose(self):
+        raise RuntimeError("close blew up")
+
+
+async def test_fetch_close_failure_never_replaces_the_pending_error():
+    async def not_found(url, ip, headers):
+        return 404, None, _BadClose(b"")
+
+    with pytest.raises(ImageError) as err:
+        await fetch_remote_image("http://8.8.8.8/a.png", resolve=lambda h: [PUBLIC], open_url=not_found)
+    assert err.value.phrase == FAILED  # not the RuntimeError from the close
+
+    async def too_big(url, ip, headers):
+        return 200, None, _BadClose(JPEG + b"\x00" * MAX_UPLOAD)
+
+    with pytest.raises(ImageError) as err:
+        await fetch_remote_image("http://8.8.8.8/a.png", resolve=lambda h: [PUBLIC], open_url=too_big)
+    assert err.value.phrase == BIG
+
+
+async def test_fetch_close_failure_after_success_still_returns_the_bytes():
+    async def open_url(url, ip, headers):
+        return 200, None, _BadClose(PNG)
+
+    assert await fetch_remote_image("http://8.8.8.8/a.png", resolve=lambda h: [PUBLIC], open_url=open_url) == PNG
+
+
+# ---- version token and the photo service ----------------------------------------------------------------------
+
+def _part(**kw):
+    return Part(5, "Tornillo M3x8", 0, 0, **kw)
+
+
+def test_version_token_empty_without_image_and_changes_with_it():
+    assert version_token(_part()) == ""
+    first = version_token(_part(image="/media/part_images/5_a.jpg"))
+    second = version_token(_part(image="/media/part_images/5_b.jpg"))
+    assert len(first) == 8 and all(c in "0123456789abcdef" for c in first)
+    assert first != second
+    assert first == version_token(_part(image="/media/part_images/5_a.jpg", thumbnail="/media/x.thumbnail.jpg"))
+
+
+def _inventory():
+    return FakeInventory([_part()])
+
+
+async def _no_fetch(url):
+    raise AssertionError("must not download")
+
+
+@pytest.mark.parametrize("kwargs", [
+    {},
+    {"data": PNG, "url": "http://8.8.8.8/a.png"},
+    {"data": PNG, "remove": True},
+    {"url": "http://8.8.8.8/a.png", "remove": True},
+    {"data": PNG, "url": "http://8.8.8.8/a.png", "remove": True},
+])
+async def test_set_photo_requires_exactly_one_of_three(kwargs):
+    fake = _inventory()
+    call = {"data": None, "url": None, "remove": False, **kwargs}
+    result = await set_part_photo(fake, 5, fetch=_no_fetch, **call)
+    assert result == {"frase": "Indica una sola cosa: subir, enlazar o quitar la foto.", "hecho": False}
+    assert fake.images == {} and fake.parts[5].image == ""
+
+
+async def test_set_photo_from_base64_stores_and_returns_token():
+    fake = _inventory()
+    data = decode_base64_image(base64.b64encode(PNG).decode())
+    result = await set_part_photo(fake, 5, data=data, url=None, remove=False, fetch=_no_fetch)
+    assert result["frase"] == "Foto guardada." and result["hecho"] is True
+    assert fake.images[5] == PNG
+    # The file name is built from the part and the detected type, never taken from the person.
+    assert fake.parts[5].image == "/media/part_images/5_5.png"
+    assert fake.media[fake.parts[5].image] == (PNG, "image/png")
+    assert version_token(fake.parts[5]) != ""
+
+
+async def test_set_photo_from_url_uses_fetch():
+    fake = _inventory()
+    asked = []
+
+    async def fetch(url):
+        asked.append(url)
+        return JPEG
+
+    result = await set_part_photo(fake, 5, data=None, url="https://img.example/x.png", remove=False, fetch=fetch)
+    assert asked == ["https://img.example/x.png"]
+    assert result["frase"] == "Foto guardada." and result["hecho"] is True
+    assert fake.parts[5].image == "/media/part_images/5_5.jpg"  # judged by the bytes, not by the .png in the URL
+    assert fake.media[fake.parts[5].image][1] == "image/jpeg"
+
+
+async def test_set_photo_from_url_shows_the_fetch_failure_phrase():
+    fake = _inventory()
+
+    async def fetch(url):
+        raise ImageError(REFUSED)
+
+    result = await set_part_photo(fake, 5, data=None, url="http://10.0.0.1/x.png", remove=False, fetch=fetch)
+    assert result == {"frase": REFUSED, "hecho": False}
+    assert fake.images == {}
+
+
+@pytest.mark.parametrize("data,phrase", [
+    (b"not a picture", BAD),
+    (b"", BAD),
+    pytest.param(JPEG + b"\x00" * MAX_UPLOAD, BIG, id="over-5mb"),
+])
+async def test_set_photo_rejects_non_image(data, phrase):
+    fake = _inventory()
+    result = await set_part_photo(fake, 5, data=data, url=None, remove=False, fetch=_no_fetch)
+    assert result == {"frase": phrase, "hecho": False}
+    assert fake.images == {} and fake.parts[5].image == ""
+
+
+async def test_set_photo_rejects_a_non_image_from_url():
+    fake = _inventory()
+
+    async def fetch(url):
+        return b"<html></html>"
+
+    result = await set_part_photo(fake, 5, data=None, url="http://8.8.8.8/x", remove=False, fetch=fetch)
+    assert result == {"frase": BAD, "hecho": False}
+    assert fake.images == {}
+
+
+async def test_remove_photo():
+    fake = _inventory()
+    await set_part_photo(fake, 5, data=PNG, url=None, remove=False, fetch=_no_fetch)
+    result = await set_part_photo(fake, 5, data=None, url=None, remove=True, fetch=_no_fetch)
+    assert result["frase"] == "Foto quitada." and result["hecho"] is True
+    assert fake.images == {} and fake.parts[5].image == ""
+
+
+async def test_set_photo_inventree_down():
+    fake = _inventory()
+    fake.fail_on = {"set_part_image"}
+    result = await set_part_photo(fake, 5, data=PNG, url=None, remove=False, fetch=_no_fetch)
+    assert result == {"frase": "No puedo consultar el inventario ahora mismo.", "hecho": False}
+    fake.fail_on = {"clear_part_image"}
+    result = await set_part_photo(fake, 5, data=None, url=None, remove=True, fetch=_no_fetch)
+    assert result == {"frase": "No puedo consultar el inventario ahora mismo.", "hecho": False}
+

@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import inspect
 import ipaddress
+from collections.abc import Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
 
 MAX_UPLOAD = 5 * 1024 * 1024  # a photo uploaded or fetched from a link
@@ -33,6 +35,11 @@ _NOT_IMAGE = "No es una imagen válida."
 _TOO_BIG = "La imagen pesa más de 5 MB."
 _REFUSED = "Esa dirección no es válida o no se puede usar."
 _NO_DOWNLOAD = "No he podido descargar la imagen."
+_SAVED = "Foto guardada."
+_REMOVED = "Foto quitada."
+
+ONE_THING = "Indica una sola cosa: subir, enlazar o quitar la foto."
+REFUSED_URL = _REFUSED  # for a caller that has no fetcher to offer
 
 _REDIRECTS = {301, 302, 303, 307, 308}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -90,6 +97,10 @@ def is_public_ip(ip: str) -> bool:
     except ValueError:
         return False
     if isinstance(addr, ipaddress.IPv6Address):
+        if addr.scope_id is not None:  # "fe80::1%eth0" names an interface: never a public destination
+            return False
+        if addr in _SITE_LOCAL:  # deprecated, but still routed inside some networks
+            return False
         if addr.ipv4_mapped is not None:
             return is_public_ip(str(addr.ipv4_mapped))
         if addr.sixtofour is not None:
@@ -104,6 +115,7 @@ def is_public_ip(ip: str) -> bool:
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_SITE_LOCAL = ipaddress.ip_network("fec0::/10")
 
 
 def _host_header(scheme: str, host: str, port: int | None) -> str:
@@ -121,13 +133,15 @@ async def _resolve(resolve, host: str) -> list[str]:
 async def _checked_target(url: str, resolve) -> tuple[str, str, dict[str, str]]:
     """(url, ip to connect to, headers) for a URL that passed every check; ImageError(refused) otherwise."""
     refused = ImageError(_REFUSED)
+    if not isinstance(url, str):
+        raise refused
     try:
         parts = urlsplit(url.strip())
         port = parts.port
         host = parts.hostname
     except ValueError:
         raise refused from None
-    if parts.scheme not in _DEFAULT_PORTS or not host or "@" in parts.netloc:
+    if parts.scheme not in _DEFAULT_PORTS or not host or "@" in parts.netloc or port == 0:
         raise refused
     try:
         ips = [str(ipaddress.ip_address(host))]  # an address typed in the URL needs no lookup
@@ -143,9 +157,13 @@ async def _checked_target(url: str, resolve) -> tuple[str, str, dict[str, str]]:
 
 
 async def _close(stream) -> None:
-    closer = getattr(stream, "aclose", None)
-    if closer is not None:
-        await closer()
+    """Close a stream. This runs in a `finally`, so a failure here must never replace the real pending outcome."""
+    try:
+        closer = getattr(stream, "aclose", None)
+        if closer is not None:
+            await closer()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 async def _download(url: str, resolve, open_url) -> bytes:
@@ -189,3 +207,51 @@ async def fetch_remote_image(url: str, *, resolve, open_url, timeout: float = FE
         raise ImageError(_NO_DOWNLOAD) from None
     validate_image(data)
     return data
+
+
+
+def version_token(part) -> str:
+    """A short opaque tag for the card's picture URL: "" without a photo, else 8 hex digits of a hash of the path.
+
+    InvenTree names a new upload differently, so the token changes whenever the photo does and a cached picture is
+    never shown stale. The path itself never leaves Home Assistant.
+    """
+    if not part.image:
+        return ""
+    return hashlib.sha256(part.image.encode("utf-8")).hexdigest()[:8]
+
+
+async def set_part_photo(
+    api,
+    part_pk: int,
+    *,
+    data: bytes | None,
+    url: str | None,
+    remove: bool,
+    fetch: Callable[[str], Awaitable[bytes]],
+) -> dict:
+    """Set the photo from bytes or from a link, or remove it. Exactly one of `data`, `url`, `remove`.
+
+    Answers `{"frase", "hecho"}` like the other writes. Repeating it is harmless (the photo ends up the same), so a
+    failure is plain "down" rather than a "maybe". The file name sent to InvenTree is built here from the part and
+    the type found in the bytes; nothing the person typed ever becomes a file name.
+    """
+    # Imported here because inventree.py imports this module (for validation): a top-level import would be a cycle.
+    from .inventree import InvenTreeError
+    from .search import DOWN_PHRASE
+
+    if (data is not None) + (url is not None) + bool(remove) != 1:
+        return {"frase": ONE_THING, "hecho": False}
+    try:
+        if remove:
+            await api.clear_part_image(part_pk)
+            return {"frase": _REMOVED, "hecho": True}
+        if url is not None:
+            data = await fetch(url)
+        content_type, extension = validate_image(data)
+        await api.set_part_image(part_pk, data, f"{part_pk}.{extension}", content_type)
+    except ImageError as err:
+        return {"frase": err.phrase, "hecho": False}
+    except InvenTreeError:
+        return {"frase": DOWN_PHRASE, "hecho": False}
+    return {"frase": _SAVED, "hecho": True}
