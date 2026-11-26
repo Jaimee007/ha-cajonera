@@ -114,10 +114,29 @@ class Answer:
     body: bytes = b""
     content_type: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
+    outcome: str = ""  # "media_unreachable" when the owner has to be told about it (the view logs it once); else ""
 
 
-def _error(status: int) -> Answer:
-    return Answer(status, headers={"Cache-Control": CACHE_ERROR})
+def _error(status: int, outcome: str = "") -> Answer:
+    return Answer(status, headers={"Cache-Control": CACHE_ERROR}, outcome=outcome)
+
+
+# What InvenTree (or the proxy in front of it) answers when it will not serve a media file to the API token: a redirect
+# to a login page, or an authorization error.
+_UNREACHABLE_STATUSES = frozenset({301, 302, 303, 307, 308, 401, 403})
+
+
+def classify_media_error(err: InvenTreeError) -> str:
+    """Why a media fetch failed: "too_large", "media_unreachable", "not_found" or "unavailable" (down, timeout, 5xx).
+
+    "media_unreachable" is the case the owner can fix (the reverse proxy serves /media/ only to browser sessions)."""
+    if isinstance(err, MediaTooLarge):
+        return "too_large"
+    if err.status in _UNREACHABLE_STATUSES:
+        return "media_unreachable"
+    if err.status == 404:
+        return "not_found"
+    return "unavailable"
 
 
 class PartPhotos:
@@ -175,10 +194,13 @@ class PartPhotos:
         if cached is None:
             try:
                 data, _declared = await self.api.fetch_media(path)
-            except MediaTooLarge:
-                return _error(413)
-            except InvenTreeError as err:
-                return _error(404 if err.status == 404 else 502)
+            except InvenTreeError as err:  # MediaTooLarge is one
+                reason = classify_media_error(err)
+                if reason == "too_large":
+                    return _error(413)
+                if reason == "media_unreachable":
+                    return _error(404, outcome=reason)
+                return _error(404 if reason == "not_found" else 502)
             # The type is judged from the bytes, never from what the server declared: an HTML error page served
             # with status 200 must not be passed on under Home Assistant's origin.
             found = sniff_image(data)

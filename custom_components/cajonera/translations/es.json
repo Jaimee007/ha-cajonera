@@ -316,11 +316,11 @@
         },
         "imagen_base64": {
           "name": "Imagen",
-          "description": "La imagen en texto base64 (JPEG, PNG, WebP o GIF, como mucho 5 MB)."
+          "description": "La imagen en texto base64 (JPEG, PNG, WebP o GIF), hasta 3.000.000 de caracteres (unos 2,2 MB de imagen; la tarjeta reduce las fotos muy por debajo)."
         },
         "url": {
           "name": "Enlace",
-          "description": "Dirección http o https de una imagen en internet (no de la red de casa)."
+          "description": "Dirección http o https de una imagen en internet (no de la red de casa), hasta 2048 caracteres. Home Assistant la descarga; la imagen puede pesar hasta 5 MB."
         },
         "quitar": {
           "name": "Quitar",

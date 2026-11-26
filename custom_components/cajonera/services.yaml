@@ -368,10 +368,13 @@ pieza_imagen:
           min: 1
           max: 100000000
           mode: box
+    # The picture as base64 text, up to 3,000,000 characters (about 2.2 MB of picture; the card shrinks pictures far
+    # below that). Give exactly one of imagen_base64, url or quitar.
     imagen_base64:
       selector:
         text:
           multiline: true
+    # An http or https address, up to 2048 characters; Home Assistant downloads it (the picture up to 5 MB).
     url:
       example: "https://example.com/tornillo.jpg"
       selector:

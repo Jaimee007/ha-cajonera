@@ -8,11 +8,24 @@ made in `logic/mediacache.py`, which is tested without Home Assistant; this modu
 
 from __future__ import annotations
 
+import logging
+
 from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
 
 from .logic.mediacache import PartPhotos
+
+_LOGGER = logging.getLogger(__name__)
+
+# One warning per Home Assistant run: a card full of thumbnails would otherwise repeat it for every one.
+_warned_unreachable = False
+
+_UNREACHABLE_WARNING = (
+    "InvenTree did not serve part photos: its media files are not reachable with the API token (the proxy answered a "
+    "redirect or an authorization error). See the README section \"Photos need InvenTree's media files to be "
+    "reachable with the API token\"."
+)
 
 
 class CajoneraImageView(HomeAssistantView):
@@ -26,7 +39,11 @@ class CajoneraImageView(HomeAssistantView):
         self._photos = photos
 
     async def get(self, request: web.Request, pieza_pk: str, tamano: str) -> web.Response:
+        global _warned_unreachable
         answer = await self._photos.get(pieza_pk, tamano, request.query.get("v"))
+        if answer.outcome == "media_unreachable" and not _warned_unreachable:
+            _warned_unreachable = True
+            _LOGGER.warning(_UNREACHABLE_WARNING)
         # The body is the picture or empty: never an error text, a path or a token.
         return web.Response(
             body=answer.body, status=answer.status, content_type=answer.content_type, headers=answer.headers

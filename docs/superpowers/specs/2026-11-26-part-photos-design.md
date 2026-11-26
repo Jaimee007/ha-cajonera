@@ -95,8 +95,9 @@ The owner chose **A**.
   se ha guardado la foto. Revisa antes de repetirlo." (the write may have happened; setting a photo is idempotent so
   repeating is safe, unlike a quantity).
 - `suggest()` rows and `part_sheet()` gain `imagen`: `""` when the part has no photo, otherwise a short opaque
-  **version token** (hash of the `image` path; InvenTree names a new upload differently, so it changes when the
-  photo changes). No InvenTree path or URL is ever sent to the card.
+  **version token** (hash of the `image` path). The integration gives every upload a filename with a random
+  suffix, `<pk>_<8 hex>.<ext>`, because a same-name upload keeps the same stored path on InvenTree 1.7.3
+  (verified), so the token changes on every replacement. No InvenTree path or URL is ever sent to the card.
 
 ### 5.2 Home Assistant layer (`__init__.py`, new `images_view.py`)
 
@@ -112,7 +113,8 @@ The owner chose **A**.
   through InvenTree's own UI are not resized); beyond that the view answers `413` and the card shows the
   placeholder. Thumbnails are small and are what lists use.
 - Service `cajonera.pieza_imagen` registered with `SupportsResponse.OPTIONAL`, schema as in 5.1, `imagen_base64`
-  capped (about 7 MB of text), `url` capped at 2048 characters.
+  capped at 3,000,000 characters (about 2.2 MB of picture; the card shrinks pictures far below that), `url` capped at
+  2048 characters.
 - A successful photo change **fires the card's refresh signal** like other writes.
 
 ### 5.3 Card (`frontend/`)
@@ -160,6 +162,14 @@ not-low case; new tests cover the low case, one drawer and several.
   the card's flows including photos, the Echo announcement, and the order/state model. The builder reads the current
   file first and keeps its numbering and terms; anything that no longer matches the code is corrected, not
   appended.
+
+### 5.6 Verified on InvenTree 1.7.3
+
+- Upload (multipart `PATCH`) and clear (`PATCH {"image": null}`) work through the API.
+- A media GET with the API token is redirected (`302 -> /web`) by the owner's reverse proxy, which serves media only
+  to browser sessions; the integration logs one warning and the card shows the placeholder (see the README section
+  "Photos need InvenTree's media files to be reachable with the API token").
+- Each replaced photo leaves the previous file in InvenTree's media directory.
 
 ## 6. Tests
 

@@ -7,7 +7,7 @@ import pytest
 from fakes import FakeInventory
 from logic.images import version_token
 from logic.inventree import InvenTreeError, MediaTooLarge
-from logic.mediacache import ByteLru, PartPhotos, TtlMap
+from logic.mediacache import ByteLru, PartPhotos, TtlMap, classify_media_error
 from logic.models import Part
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
@@ -350,3 +350,64 @@ async def test_an_unexpected_error_is_an_empty_502(caplog):
     answer = await photos_for(api).get("7", "grande")
     assert (answer.status, answer.body) == (502, b"")
     assert "RuntimeError" in caplog.text  # logged for the owner, never sent to the browser
+
+
+# classify_media_error: why a media fetch failed, and the one case the owner has to be told about
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 401, 403])
+def test_redirect_or_authorization_error_is_media_unreachable(status):
+    assert classify_media_error(InvenTreeError("HTTP", status=status)) == "media_unreachable"
+
+
+def test_404_is_not_found():
+    assert classify_media_error(InvenTreeError("HTTP 404", status=404)) == "not_found"
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504, None])
+def test_server_errors_and_timeouts_are_unavailable(status):
+    assert classify_media_error(InvenTreeError("down", status=status)) == "unavailable"
+
+
+def test_too_large_is_its_own_outcome():
+    assert classify_media_error(MediaTooLarge("too large")) == "too_large"
+
+
+@pytest.mark.parametrize("status", [302, 401, 403])
+async def test_unreachable_media_is_an_empty_uncached_404_flagged_for_the_log(status):
+    api = inventory_with_photo()
+
+    async def refused(path):
+        raise InvenTreeError(f"GET {path}: HTTP {status}", status=status)
+
+    api.fetch_media = refused
+    answer = await photos_for(api).get("7", "grande")
+    assert (answer.status, answer.body) == (404, b"")
+    assert answer.headers == {"Cache-Control": "no-store"}
+    assert answer.outcome == "media_unreachable"
+
+
+async def test_other_failures_are_not_flagged_for_the_log():
+    api = inventory_with_photo()
+    photos = photos_for(api)
+    api.missing_media.add(IMAGE)
+    assert (await photos.get("7", "grande")).outcome == ""
+    api.missing_media.clear()
+    api.too_large.add(IMAGE)
+    assert (await photos.get("7", "grande")).outcome == ""
+    api.too_large.clear()
+    api.fail_on.add("fetch_media")
+    answer = await photos.get("7", "grande")
+    assert (answer.status, answer.outcome) == (502, "")
+
+
+async def test_a_refused_part_read_is_not_a_media_problem():
+    # 401/403 on the JSON API means a bad token, which the integration reports elsewhere; only media paths count here.
+    api = inventory_with_photo()
+
+    async def refused(pk):
+        raise InvenTreeError("HTTP 401", status=401)
+
+    api.get_part = refused
+    answer = await photos_for(api).get("7", "grande")
+    assert (answer.status, answer.outcome) == (502, "")
