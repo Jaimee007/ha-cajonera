@@ -102,3 +102,51 @@ export function resizeSize(width, height, longest = 1000) {
   const scale = Math.min(1, longest / Math.max(w, h));
   return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
 }
+
+// The pieza_imagen service refuses base64 text longer than this (about 2.2 MB of JPEG).
+export const MAX_PHOTO_BASE64 = 3_000_000;
+const JPEG_PREFIX = "data:image/jpeg;base64,";
+
+// What a canvas export becomes: { base64 } without the data: prefix, or { error: "decode" } when the browser
+// did not produce a JPEG (a canvas it could not draw exports "data:," or PNG), or { error: "big" } past the limit.
+export function jpegPayload(dataUrl) {
+  const text = typeof dataUrl === "string" ? dataUrl : "";
+  if (!text.startsWith(JPEG_PREFIX) || text.length === JPEG_PREFIX.length) return { error: "decode" };
+  const base64 = text.slice(JPEG_PREFIX.length);
+  return base64.length > MAX_PHOTO_BASE64 ? { error: "big" } : { base64 };
+}
+
+// Browser only (not unit-tested): decode a picked file, draw it at resizeSize() and export JPEG quality 0.82.
+// Resolves to jpegPayload()'s answer and never throws: a file the browser cannot decode gives { error: "decode" }.
+export async function fileToJpegBase64(file) {
+  let source = null;
+  let url = null;
+  try {
+    try {
+      source = await createImageBitmap(file);
+    } catch {
+      // Older browsers (or ones whose createImageBitmap refuses the type): an <img> on an object URL.
+      url = URL.createObjectURL(file);
+      source = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("decode"));
+        img.src = url;
+      });
+    }
+    const { width, height } = resizeSize(source.naturalWidth ?? source.width, source.naturalHeight ?? source.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; // JPEG has no transparency: a transparent PNG would turn black
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(source, 0, 0, width, height);
+    return jpegPayload(canvas.toDataURL("image/jpeg", 0.82));
+  } catch {
+    return { error: "decode" };
+  } finally {
+    source?.close?.(); // an ImageBitmap holds decoded pixels until closed
+    if (url) URL.revokeObjectURL(url);
+  }
+}

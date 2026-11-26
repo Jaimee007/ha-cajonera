@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createImageUrls, resizeSize } from "../../custom_components/cajonera/frontend/cajonera-images.js";
+import { MAX_PHOTO_BASE64, createImageUrls, jpegPayload, resizeSize } from "../../custom_components/cajonera/frontend/cajonera-images.js";
 
 const TTL = 50 * 60 * 1000;
 
@@ -167,4 +167,22 @@ test("a callWS that throws synchronously returns null and the next get tries aga
   assert.equal(await urls.get(5, "mini", "ab12"), null);
   assert.equal(await urls.get(5, "mini", "ab12"), "/api/cajonera/imagen/5/mini?v=ab12&authSig=ok");
   assert.equal(n, 2);
+});
+
+test("jpegPayload strips the data: prefix of a JPEG export", () => {
+  assert.deepEqual(jpegPayload("data:image/jpeg;base64,/9j/AA=="), { base64: "/9j/AA==" });
+});
+
+test("jpegPayload: a canvas that did not make a JPEG, or an empty one, is unreadable", () => {
+  assert.deepEqual(jpegPayload("data:image/png;base64,iVBO"), { error: "decode" });
+  assert.deepEqual(jpegPayload("data:,"), { error: "decode" });
+  assert.deepEqual(jpegPayload("data:image/jpeg;base64,"), { error: "decode" });
+  assert.deepEqual(jpegPayload(undefined), { error: "decode" });
+});
+
+test("jpegPayload: base64 past the service limit is too big, at the limit it is sent", () => {
+  assert.equal(MAX_PHOTO_BASE64, 3_000_000);
+  const prefix = "data:image/jpeg;base64,";
+  assert.deepEqual(jpegPayload(prefix + "A".repeat(MAX_PHOTO_BASE64 + 1)), { error: "big" });
+  assert.equal(jpegPayload(prefix + "A".repeat(MAX_PHOTO_BASE64)).base64.length, MAX_PHOTO_BASE64);
 });

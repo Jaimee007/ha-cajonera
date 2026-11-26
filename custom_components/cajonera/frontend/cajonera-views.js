@@ -17,6 +17,8 @@ const ACTIONS = [
 
 // The quantity field and the pending flag of a Retirar button: one per part per drawer.
 export const withdrawKey = (pieza_pk, cajon) => `r_${Number(pieza_pk)}_${cajon}`;
+// The pending flag of a part's photo controls on the edit screen: one photo change at a time per part.
+export const photoKey = (pieza_pk) => `foto_${Number(pieza_pk)}`;
 
 export const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -126,6 +128,15 @@ export const STYLE = `
   .photo { display: block; max-width: 100%; max-height: 200px; object-fit: contain; border-radius: 8px;
     background: var(--secondary-background-color); }
   .noimg.big { width: 120px; height: 120px; font-size: 48px; }
+  .photoctl { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .photoctl .newcat { flex: 1 1 260px; margin: 0; }
+  .photoctl .hint { flex-basis: 100%; margin: 0; }
+  .filebtn { position: relative; display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box;
+    padding: 8px 14px; border-radius: 8px; cursor: pointer; background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .filebtn input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; } /* still focusable */
+  .filebtn:focus-within { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+  .filebtn.off { opacity: .5; cursor: default; }
+  .filebtn.off input { cursor: default; }
   @media (max-width: 600px) { ${NARROW} }
   @container (max-width: 400px) { ${NARROW} }
 `;
@@ -373,6 +384,46 @@ export const viewMethods = {
     return `<label class="f"><span>Categoría</span><select data-f="${f}" aria-label="Categoría">${options}</select></label>${inline}`;
   },
 
+  // "Subir foto": a file input styled as a button; `accept="image/*"` makes a phone offer camera or gallery.
+  // `which` is "e" (edit screen) or "c" (create screen) and tells the card's change handler which flow it is.
+  _fileButton(which, dis) {
+    return `<label class="filebtn ${dis ? "off" : ""}">Subir foto
+      <input type="file" accept="image/*" data-file="${which}" aria-label="Subir foto" ${dis}></label>`;
+  },
+
+  // Edit screen: every control applies at once and is outside the "Guardar" form.
+  _photoEditHtml() {
+    const s = this._sheet;
+    const dis = this._dis(photoKey(s.pieza_pk));
+    const remove = s.imagen
+      ? `<button type="button" class="secondary" data-act="foto_quitar" ${dis}>Quitar foto</button>`
+      : "";
+    return `<div class="photobox">${this._imageHtml("grande", s.pieza_pk, s.imagen)}</div>
+      <div class="photoctl">
+        ${this._fileButton("e", dis)}
+        ${remove}
+        <div class="newcat">
+          <input data-f="e_url" type="text" inputmode="url" autocomplete="off" value="${esc(this._form.e_url ?? "")}"
+            placeholder="https://…" aria-label="Enlace a la foto">
+          <button type="button" data-act="foto_url" ${dis}>Usar enlace</button>
+        </div>
+        <p class="hint">${dis ? "Guardando foto…" : "Se guarda al momento"}</p>
+      </div>`;
+  },
+
+  // Create screen: the photo is only chosen here and applied right after "Crear pieza".
+  _photoCreateHtml() {
+    const dis = this._dis("c_foto");
+    const chosen = this._createFile;
+    const body = chosen
+      ? `<span>Foto elegida${chosen.name ? `: ${esc(chosen.name)}` : ""}</span>
+         <button type="button" class="secondary" data-act="c_foto_quitar">Quitar foto</button>`
+      : `<input data-f="c_url" type="text" inputmode="url" autocomplete="off" value="${esc(this._form.c_url ?? "")}"
+           placeholder="o usa un enlace: https://…" aria-label="Usar enlace">`;
+    return `<div class="f"><span>Foto</span><div class="photoctl">${this._fileButton("c", dis)}${body}
+      ${dis ? `<p class="hint">Preparando foto…</p>` : ""}</div></div>`;
+  },
+
   _createHtml() {
     const t = this._target;
     const name = t ? this._drawerName(t.direccion) ?? `dirección ${t.direccion}` : null;
@@ -394,8 +445,9 @@ export const viewMethods = {
         ${this._input("c_minimo", { label: "Mínimo", mode: "decimal", placeholder: "opcional" })}
         ${this._input("c_palabras", { label: "Palabras clave", placeholder: "opcional" })}
         ${this._input("c_descripcion", { label: "Descripción", placeholder: "opcional" })}
+        ${this._photoCreateHtml()}
         ${exists}
-        <button type="submit" class="block" ${this._dis("crear")}>Crear pieza</button>
+        <button type="submit" class="block" ${this._dis("crear") || this._dis("c_foto")}>Crear pieza</button>
       </form>
       <div data-live="grid">${this._gridHtml()}</div>`;
   },
@@ -405,6 +457,7 @@ export const viewMethods = {
     return `
       ${this._backBar()}
       <h2>Editar pieza</h2>
+      ${this._photoEditHtml()}
       <form data-form="guardar">
         ${this._input("e_nombre", { label: "Nombre", required: true })}
         ${this._categoryField("e_")}

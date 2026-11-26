@@ -13,9 +13,10 @@
 // (the integration serves `cajonera-card.js?v=<version>`), so a release can never
 // mix a new card with cached views or layout. Empty when loaded without a query.
 const V = new URL(import.meta.url).search;
-const { createSequencer, debounceMs, defaultDrawer, fmtQty, litFromRows, minChars, parseQty, suggestionRows } = await import(`./cajonera-layout.js${V}`);
-const { LOW, MAP, NEW_CATEGORY, STYLE, byName, esc, viewMethods, withdrawKey } = await import(`./cajonera-views.js${V}`);
-const { createImageUrls } = await import(`./cajonera-images.js${V}`);
+const { createSequencer, debounceMs, defaultDrawer, fmtQty, isHttpUrl, litFromRows, minChars, parseQty, photoPlan, suggestionRows } =
+  await import(`./cajonera-layout.js${V}`);
+const { LOW, MAP, NEW_CATEGORY, STYLE, byName, esc, photoKey, viewMethods, withdrawKey } = await import(`./cajonera-views.js${V}`);
+const { createImageUrls, fileToJpegBase64 } = await import(`./cajonera-images.js${V}`);
 
 const litKey = (lit) => `${lit.direcciones.join(",")}|${lit.bajos.join(",")}`;
 const BAD_QTY = "Dime una cantidad válida.";
@@ -28,8 +29,15 @@ const WRITES = new Set([
   "pieza_crear",
   "pieza_editar",
   "categoria_crear",
+  "pieza_imagen",
 ]);
 const MAYBE_WRITTEN = "No sé si se ha registrado. Revisa antes de repetirlo.";
+const BAD_LINK = "Pega un enlace http o https.";
+const PHOTO_ERRORS = {
+  decode: "No puedo leer esa imagen. Prueba con otra o usa un enlace.",
+  big: "La imagen es demasiado grande.",
+};
+const PHOTO_NOT_SAVED = "La pieza se ha creado, pero la foto no se ha guardado. Añádela desde la ficha.";
 
 class CajoneraCard extends HTMLElement {
   constructor() {
@@ -61,6 +69,8 @@ class CajoneraCard extends HTMLElement {
     this._target = null; // create screen: { direccion, origen: "sugerido" | "elegido" }
     this._hint = null; // create screen: `motivo` of sugerir_cajon
     this._exists = null; // create screen: { pk, frase } after "Ya existe"
+    this._createFile = null; // create screen: { name, base64 } of the picked photo, already resized
+    this._createPhotoSeq = createSequencer(); // a resize that ends after leaving that create form is dropped
     // Everything typed survives re-renders: one value per [data-f] field, as strings.
     this._form = { q: "" };
     this._images = createImageUrls((msg) => this._hass.callWS(msg)); // signed photo URLs, one signing per (part, size, version)
@@ -576,10 +586,13 @@ class CajoneraCard extends HTMLElement {
       c_minimo: "",
       c_palabras: "",
       c_descripcion: "",
+      c_url: "",
     });
     this._target = null;
     this._hint = null;
     this._exists = null;
+    this._createFile = null;
+    this._createPhotoSeq.next();
     this._wantFocus = { f: "c_categoria" };
     this._loadCategories();
     this._render();
@@ -633,7 +646,7 @@ class CajoneraCard extends HTMLElement {
   }
 
   async _create() {
-    if (this._pending.has("crear")) return;
+    if (this._pending.has("crear") || this._pending.has("c_foto")) return; // a photo still being prepared
     const f = this._form;
     const nombre = (f.c_nombre ?? "").trim();
     if (!nombre) return this._toast("Dime un nombre para la pieza.");
@@ -654,11 +667,20 @@ class CajoneraCard extends HTMLElement {
       data.minimo = parseQty(f.c_minimo, { allowZero: true });
       if (data.minimo === null) return this._toast(BAD_QTY);
     }
+    // The part does not exist yet: its photo is applied right after it is created. A bad link stops here.
+    const plan = photoPlan({ file: this._createFile, url: f.c_url });
+    if (plan.kind === "url" && !isHttpUrl(plan.url)) return this._toast(BAD_LINK);
     const res = await this._call("pieza_crear", data, "crear");
     if (!res) return;
     this._toast(res.frase);
     if (res.hecho && res.pieza_pk != null) {
-      await this._openPart(res.pieza_pk);
+      if (plan.kind !== "none") {
+        const photo = plan.kind === "file" ? { imagen_base64: plan.file.base64 } : { url: plan.url };
+        const done = await this._call("pieza_imagen", { pieza_pk: res.pieza_pk, ...photo }, "crear");
+        if (!done?.hecho) this._toast(PHOTO_NOT_SAVED); // the part stays created either way
+      }
+      this._createFile = null;
+      await this._openPart(res.pieza_pk); // its sheet carries the new photo's version token
     } else if (res.pieza_pk != null) {
       // "Ya existe …": offer the existing part instead.
       this._exists = { pk: res.pieza_pk, frase: res.frase };
@@ -676,6 +698,7 @@ class CajoneraCard extends HTMLElement {
       e_minimo: this._minimoText(s),
       e_palabras: s.palabras_clave ?? "",
       e_descripcion: s.descripcion ?? "",
+      e_url: "",
     });
     this._screen = "editar";
     this._loadCategories();
@@ -726,6 +749,84 @@ class CajoneraCard extends HTMLElement {
     this._sheet = { ...s, ...rest, ...(categoria !== undefined ? { categoria_pk: categoria } : {}) };
     this._screen = "ficha";
     this._render();
+  }
+
+  // Photo changes on the edit screen. Each one is its own write, applied at once: it is not part of "Guardar"
+  // nor of its "No hay cambios." check, and "Volver" cannot undo it. The answer's version token is patched into
+  // the card's state instead of re-reading the sheet, since `pieza` would light the part's drawers again.
+  // `kind` is "file" (a picked File in `value`), "url" (the typed link in `value`) or "quitar".
+  async _photoEdit(kind, value) {
+    const pk = this._sheet?.pieza_pk;
+    if (pk == null) return;
+    const key = photoKey(pk);
+    if (this._pending.has(key)) return;
+    let data = null;
+    if (kind === "url") {
+      const url = String(value ?? "").trim();
+      if (!isHttpUrl(url)) return this._toast(BAD_LINK);
+      data = { url };
+    } else if (kind === "quitar") {
+      data = { quitar: true };
+    }
+    // The key covers the resize too, so the controls stay disabled from the pick to the answer.
+    this._pending.add(key);
+    this._render();
+    let res = null;
+    try {
+      if (kind === "file") {
+        const out = await fileToJpegBase64(value);
+        if (out.error) this._toast(PHOTO_ERRORS[out.error]);
+        else data = { imagen_base64: out.base64 };
+      }
+      if (data) res = await this._call("pieza_imagen", { pieza_pk: pk, ...data });
+    } finally {
+      this._pending.delete(key);
+      this._render();
+    }
+    if (!res) return;
+    this._toast(res.frase);
+    if (!res.hecho) return; // the old photo stays
+    if (kind === "url" && this._sheet?.pieza_pk === pk) this._form.e_url = "";
+    if (!("imagen" in res)) {
+      // Saved, but the new token could not be read back: only a re-read can tell it.
+      if (this._sheet?.pieza_pk === pk) await this._reloadSheet(pk);
+      return;
+    }
+    // A new token is a new signed URL: the signing cache needs nothing cleared.
+    const imagen = String(res.imagen ?? "");
+    this._sugs = this._sugs.map((r) => (r.pieza_pk === pk ? { ...r, imagen } : r));
+    if (this._sheet?.pieza_pk === pk) this._sheet = { ...this._sheet, imagen };
+    this._render();
+  }
+
+  // Create screen: a picked photo is resized at once (an unreadable file is told right away) and kept until
+  // "Crear pieza". It replaces a typed link, whose field the view hides while a file is chosen.
+  async _pickCreatePhoto(file) {
+    const n = this._createPhotoSeq.next();
+    this._pending.add("c_foto");
+    this._render();
+    let out = { error: "decode" };
+    try {
+      out = await fileToJpegBase64(file);
+    } finally {
+      this._pending.delete("c_foto");
+    }
+    if (this._createPhotoSeq.accept(n) && this._screen === "crear") {
+      if (out.error) {
+        this._toast(PHOTO_ERRORS[out.error]);
+      } else {
+        this._createFile = { name: String(file.name ?? ""), base64: out.base64 };
+        this._form.c_url = "";
+      }
+    }
+    this._render();
+  }
+
+  _onFile(input) {
+    const file = input.files?.[0];
+    if (!file) return; // the picker was cancelled
+    if (input.dataset.file === "c") this._pickCreatePhoto(file);
+    else this._photoEdit("file", file);
   }
 
   // Photos. The views draw a placeholder carrying data-img* for every photo whose URL is not signed yet;
@@ -786,6 +887,13 @@ class CajoneraCard extends HTMLElement {
         return Number.isFinite(Number(ds.pk)) ? this._openPart(Number(ds.pk)) : undefined;
       case "mantenimiento":
         return this._runMaintenance(ds.service);
+      case "foto_url":
+        return this._photoEdit("url", this._form.e_url);
+      case "foto_quitar":
+        return this._photoEdit("quitar");
+      case "c_foto_quitar":
+        this._createFile = null; // the create screen only drops the chosen photo: nothing was sent yet
+        return this._render();
       default:
         return undefined;
     }
@@ -803,6 +911,7 @@ class CajoneraCard extends HTMLElement {
   }
 
   _onChange(e) {
+    if (e.target?.dataset?.file !== undefined) return this._onFile(e.target);
     const f = e.target?.dataset?.f;
     if (!f) return;
     const value = e.target.value;
@@ -825,6 +934,10 @@ class CajoneraCard extends HTMLElement {
     if ((f === "c_nueva" || f === "e_nueva") && e.key === "Enter") {
       e.preventDefault(); // not the surrounding create / edit form
       return this._createCategory(f.slice(0, 2));
+    }
+    if (f === "e_url" && e.key === "Enter") {
+      e.preventDefault();
+      return this._photoEdit("url", this._form.e_url);
     }
     if (t?.dataset?.addr !== undefined && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
