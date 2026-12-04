@@ -1,4 +1,108 @@
 {
+  "title": "Cajonera",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to InvenTree",
+        "description": "The address of your InvenTree and the API token of the Home Assistant user.",
+        "data": {
+          "inventree_url": "InvenTree URL",
+          "inventree_token": "API token"
+        }
+      },
+      "reconfigure": {
+        "title": "InvenTree connection",
+        "description": "Change the address or the token.",
+        "data": {
+          "inventree_url": "InvenTree URL",
+          "inventree_token": "API token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach InvenTree at that address.",
+      "invalid_auth": "InvenTree refused the token.",
+      "invalid_url": "That is not a valid address (use http:// or https://)."
+    },
+    "abort": {
+      "already_configured": "Cajonera is already set up.",
+      "reconfigure_successful": "The connection was updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cajonera",
+        "description": "What do you want to change?",
+        "menu_options": {
+          "lights": "Lights of each action",
+          "timings": "Timings and limits",
+          "drawers": "Simulated drawers"
+        }
+      },
+      "lights": {
+        "title": "Lights",
+        "description": "Pick the pattern each action shows on the drawer. Red, white (open drawer) and off cannot be changed.",
+        "data": {
+          "buscado": "Searched",
+          "buscado_bajo": "Searched, low stock",
+          "encontrado": "Found (drawer opened)",
+          "confirmar_ok": "Confirmation",
+          "confirmar_bajo": "Confirmation, low stock",
+          "identificar": "Identify",
+          "guardar": "Store here",
+          "seleccionado": "Selected on the card"
+        }
+      },
+      "timings": {
+        "title": "Timings and limits",
+        "description": "How long each light lasts and how many drawers can be lit at once.",
+        "data": {
+          "search_seconds": "Search lasts (s)",
+          "found_seconds": "Found shows for (s)",
+          "flash_seconds": "Confirmation shows for (s)",
+          "identify_seconds": "Identify lasts (s)",
+          "select_seconds": "Selection lasts (s)",
+          "store_seconds": "Store here lasts (s)",
+          "max_lit": "Most drawers lit at once"
+        }
+      },
+      "drawers": {
+        "title": "Simulated drawers",
+        "description": "A list of drawers, as in the old YAML. Remove it when the real controller exists.",
+        "data": {
+          "simulated_drawers": "Simulated drawers"
+        }
+      }
+    },
+    "error": {
+      "invalid_drawers": "The list is not valid: each drawer needs a different address between 0 and 31.",
+      "unknown_pattern": "That pattern does not exist.",
+      "out_of_range": "That value is out of range."
+    }
+  },
+  "selector": {
+    "pattern": {
+      "options": {
+        "blue_blink": "Blue, blinking",
+        "blue_orange_alternate": "Blue and orange, alternating",
+        "green_solid": "Green, steady",
+        "orange_solid": "Orange, steady",
+        "magenta_solid": "Magenta, steady",
+        "magenta_breathe": "Magenta, breathing",
+        "magenta_flash": "Magenta, fast flash",
+        "cyan_glow": "Cyan, steady glow",
+        "green_flash": "Green, fast flash",
+        "orange_flash": "Orange, fast flash"
+      }
+    }
+  },
+  "issues": {
+    "yaml_deprecated": {
+      "title": "Cajonera: remove the YAML configuration",
+      "description": "Cajonera was configured in configuration.yaml. It has been copied into an integration entry and the YAML is now ignored: delete the `cajonera:` block (and the token from secrets.yaml if nothing else uses it), then restart. Configure it in Settings > Devices & services > Cajonera."
+    }
+  },
   "services": {
     "inventario_buscar": {
       "name": "Buscar en el inventario",
@@ -106,7 +210,7 @@
         },
         "bajos": {
           "name": "Low",
-          "description": "Addresses of the drawers with low stock, which light in orange."
+          "description": "Addresses of the drawers with low stock, which light with the low-stock search pattern."
         }
       }
     },
@@ -208,7 +312,7 @@
     },
     "guardar_aqui": {
       "name": "Store here",
-      "description": "Lights in magenta the drawer a part is going to be stored in.",
+      "description": "Lights the drawer a part is going to be stored in, with the configured store-here pattern.",
       "fields": {
         "direccion": {
           "name": "Address",
@@ -218,11 +322,11 @@
     },
     "guardar_apagar": {
       "name": "Stop store here",
-      "description": "Puts out the magenta store-here light. A search in progress is left alone."
+      "description": "Puts out the store-here light. A search in progress is left alone."
     },
     "seleccionar": {
       "name": "Select drawer",
-      "description": "Lights in cyan only the drawer tapped on the panel for 30 s and puts every other order light out.",
+      "description": "Lights only the drawer tapped on the panel, with the configured selection pattern and for the configured time, and puts every other order light out.",
       "fields": {
         "direccion": {
           "name": "Address",
@@ -232,7 +336,7 @@
     },
     "seleccion_apagar": {
       "name": "Stop selection",
-      "description": "Puts out the cyan light of the selected drawer. A search or store-here in progress is left alone."
+      "description": "Puts out the light of the selected drawer. A search or store-here in progress is left alone."
     },
     "pieza_crear": {
       "name": "Create part",

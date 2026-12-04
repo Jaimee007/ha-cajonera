@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 from homeassistant.components.sensor import SensorEntity
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import DOMAIN, SIGNAL_UPDATE
+from . import SIGNAL_UPDATE
+from .logic.mapview import map_attributes
 from .logic.service import Cajonera
 
 
-async def async_setup_platform(
-    hass: HomeAssistant, config, async_add_entities: AddEntitiesCallback, discovery_info=None
-) -> None:
-    if discovery_info is None:
-        return
-    hub: Cajonera = hass.data[DOMAIN]
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
+    hub: Cajonera = entry.runtime_data.cajonera
     async_add_entities([MapSensor(hub), LowStockSensor(hub)])
 
 
@@ -46,25 +44,7 @@ class MapSensor(_CajoneraSensor):
 
     @property
     def extra_state_attributes(self) -> dict:
-        low = self.hub.low.addresses
-        return {
-            "cajones": [
-                {
-                    "direccion": s.drawer.address,
-                    "nombre": None if s.drawer.error else s.name,
-                    "x": s.drawer.x,
-                    "y": s.drawer.y,
-                    "ancho": s.drawer.width,
-                    "alto": s.drawer.height,
-                    "modo": s.mode,
-                    "rgb": list(s.rgb),
-                    "abierto": s.open,
-                    "bajo": s.drawer.address in low,
-                    "error": s.drawer.error,
-                }
-                for s in self.hub.simulator.states()
-            ]
-        }
+        return {"cajones": map_attributes(self.hub.simulator.states(), self.hub.low.addresses)}
 
 
 class LowStockSensor(_CajoneraSensor):

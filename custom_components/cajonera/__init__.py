@@ -2,15 +2,20 @@
 
 Home Assistant glue only. All behaviour lives in `logic/` (pure Python, tested
 with pytest): `logic/service.py` implements every service, and this module
-just registers them, forwards notifications and runs the periodic refresh.
+registers them, forwards notifications and runs the periodic refresh.
 Until the controller firmware exists, a DrawerSimulator plays its part.
 See docs/09_gestion_inventario.md.
+
+The integration is a config entry (config_flow.py). Services, the card and the photo view are registered once in
+`async_setup`; each call finds the loaded entry, so reloading the entry (after changing options) never leaves a
+service pointing at a dead object. A `cajonera:` YAML block from older versions is imported into an entry.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -19,15 +24,19 @@ import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
+from .config_flow import drawers_of
+from .const import CONF_DRAWERS, CONF_TOKEN, CONF_URL, DOMAIN
 from .images_view import CajoneraImageView
 from .logic.images import fetch_remote_image
 from .logic.inventree import InvenTreeClient
@@ -35,43 +44,27 @@ from .logic.mediacache import PartPhotos
 from .logic.models import Drawer
 from .logic.remote import open_url, resolve_host
 from .logic.service import Cajonera
+from .logic.settings import Settings
 from .logic.simulator import DrawerSimulator
+from .schemas import DRAWERS_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 
-DOMAIN = "cajonera"
 SIGNAL_UPDATE = f"{DOMAIN}_update"
 REFRESH_INTERVAL = timedelta(minutes=5)
 FRONTEND_URL = "/cajonera_frontend"
 INTEGRATION_DIR = Path(__file__).parent
+PLATFORMS = ["sensor"]
+YAML_ISSUE = "yaml_deprecated"
 
-DRAWER_SCHEMA = vol.Schema(
-    {
-        vol.Required("address"): vol.All(vol.Coerce(int), vol.Range(min=0, max=31)),
-        vol.Optional("x"): vol.Any(None, vol.Coerce(int)),
-        vol.Optional("y"): vol.Any(None, vol.Coerce(int)),
-        vol.Optional("width", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=2)),
-        vol.Optional("height", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=2)),
-        vol.Optional("error"): vol.In(["duplicada", "fuera_reticula", "pareja"]),
-    }
-)
-
-
-def _unique_addresses(drawers: list[dict]) -> list[dict]:
-    seen = [d["address"] for d in drawers]
-    dupes = sorted({a for a in seen if seen.count(a) > 1})
-    if dupes:
-        raise vol.Invalid(f"simulated_drawers: repeated address {dupes}")
-    return drawers
-
-
+# The old way of configuring the integration. Still accepted: it is imported into a config entry on start-up.
 CONFIG_SCHEMA = vol.Schema(
     {
         DOMAIN: vol.Schema(
             {
-                vol.Required("inventree_url"): cv.url,
-                vol.Required("inventree_token"): cv.string,
-                vol.Optional("simulated_drawers", default=[]): vol.All([DRAWER_SCHEMA], _unique_addresses),
+                vol.Required(CONF_URL): cv.url,
+                vol.Required(CONF_TOKEN): cv.string,
+                vol.Optional(CONF_DRAWERS, default=[]): DRAWERS_SCHEMA,
             }
         )
     },
@@ -97,14 +90,65 @@ EDIT_FIELDS = {
     "ipn": OPTIONAL_TEXT,
     "minimo": QUANTITY,
 }
+NOT_SET_UP = "Cajonera is not set up. Add it in Settings > Devices & services, or wait for it to finish loading."
+
+
+@dataclass
+class CajoneraData:
+    """What a loaded entry owns (`entry.runtime_data`)."""
+
+    cajonera: Cajonera
+    photos: PartPhotos
+
+
+def _data(hass: HomeAssistant) -> CajoneraData:
+    """The loaded entry's objects, or a clear error when there is none (not added yet, loading, or failed)."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            return entry.runtime_data
+    raise HomeAssistantError(NOT_SET_UP)
+
+
+def _photos_or_none(hass: HomeAssistant) -> PartPhotos | None:
+    try:
+        return _data(hass).photos
+    except HomeAssistantError:
+        return None
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    conf = config[DOMAIN]
-    api = InvenTreeClient(async_get_clientsession(hass), conf["inventree_url"], conf["inventree_token"])
+    _register_services(hass)
+    await _register_card(hass)
+    # Registered once: a view cannot be unregistered, so it asks for the current photos on every request.
+    # Guarded: a photo view that cannot be registered must never stop voice or the other services.
+    try:
+        hass.http.register_view(CajoneraImageView(lambda: _photos_or_none(hass)))
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Could not register the part photo view")
+
+    if DOMAIN in config:
+        # configuration.yaml from older versions: copy it into an entry (it aborts once there is one).
+        hass.async_create_task(
+            hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_IMPORT}, data=config[DOMAIN])
+        )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            YAML_ISSUE,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=YAML_ISSUE,
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, YAML_ISSUE)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    api = InvenTreeClient(async_get_clientsession(hass), entry.data[CONF_URL], entry.data[CONF_TOKEN])
     drawers = [
-        Drawer(d["address"], d.get("x"), d.get("y"), d["width"], d["height"], d.get("error"))
-        for d in conf["simulated_drawers"]
+        Drawer(d["address"], d.get("x"), d.get("y"), d.get("width", 1), d.get("height", 1), d.get("error"))
+        for d in drawers_of(entry)
     ]
 
     @callback
@@ -126,7 +170,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         # Address-checked download of a pasted link; each request opens and closes its own session (logic/remote.py).
         return await fetch_remote_image(url, resolve=resolve_host, open_url=open_url)
 
-    simulator = DrawerSimulator(drawers)
+    simulator = DrawerSimulator(drawers, settings=Settings.from_options(entry.options))
     cajonera = Cajonera(
         api,
         simulator,
@@ -137,25 +181,30 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         fetch_remote=fetch_remote,
     )
     simulator.add_listener(on_change)
-    hass.data[DOMAIN] = cajonera
-    photos = PartPhotos(api)
+    entry.runtime_data = CajoneraData(cajonera, PartPhotos(api))
 
     async def tick(_now=None) -> None:
         await cajonera.tick()
 
-    # InvenTree may be down at start-up: never block or fail setup on it.
-    hass.async_create_background_task(tick(), "cajonera initial sync")
-    async_track_time_interval(hass, tick, REFRESH_INTERVAL)
-
-    _register_services(hass, cajonera, photos)
-    await _register_card(hass)
-    # Last and guarded: a photo view that cannot be registered must never stop voice or the other services.
-    try:
-        hass.http.register_view(CajoneraImageView(photos))
-    except Exception:  # noqa: BLE001
-        _LOGGER.exception("Could not register the part photo view")
-    hass.async_create_task(async_load_platform(hass, "sensor", DOMAIN, {}, config))
+    # InvenTree may be down at start-up: never block or fail setup on it. Both are cancelled when the entry unloads.
+    entry.async_create_background_task(hass, tick(), "cajonera initial sync")
+    entry.async_on_unload(async_track_time_interval(hass, tick, REFRESH_INTERVAL))
+    # Saving the options reloads the entry, which rebuilds the simulator with the new patterns and timings.
+    entry.async_on_unload(entry.add_update_listener(_reload_on_change))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _reload_on_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        # Lights still counting down must not fire into an object nobody reads any more.
+        entry.runtime_data.cajonera.simulator.close()
+    return unloaded
 
 
 def _read_version() -> str:
@@ -172,7 +221,19 @@ async def _register_card(hass: HomeAssistant) -> None:
     add_extra_js_url(hass, f"{FRONTEND_URL}/cajonera-card.js?v={version}")
 
 
-def _register_services(hass: HomeAssistant, cajonera: Cajonera, photos: PartPhotos) -> None:
+class _CurrentCajonera:
+    """Stands for the loaded entry's `Cajonera`: every attribute is looked up when a service is called."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._hass = hass
+
+    def __getattr__(self, name: str):
+        return getattr(_data(self._hass).cajonera, name)
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    cajonera = _CurrentCajonera(hass)
+
     async def buscar(call: ServiceCall) -> ServiceResponse:
         return await cajonera.buscar(call.data.get("texto"))
 
@@ -272,6 +333,7 @@ def _register_services(hass: HomeAssistant, cajonera: Cajonera, photos: PartPhot
 
     async def pieza_imagen(call: ServiceCall) -> ServiceResponse:
         pk = call.data["pieza_pk"]
+        photos = _data(hass).photos  # raises the clear "not set up" error before anything else happens
         try:
             return await cajonera.pieza_imagen(
                 pk, imagen_base64=call.data.get("imagen_base64"), url=call.data.get("url"), quitar=call.data["quitar"]

@@ -226,3 +226,12 @@ async def test_unplaced_drawer_is_named_by_its_address_in_the_grouped_phrase():
     stock = [StockItem(9, 5, "", 1, 11), StockItem(10, 6, "", 1, 14)]
     r = await search(inv(parts, stock), "m3", LOCS)
     assert r.phrase == "En el B3 está Tornillo M3. En el cajón 20 está Tuerca M3."
+
+
+async def test_caps_lit_drawers_at_the_configured_max_lit():
+    locs = {100 + i: Location(100 + i, f"A{i + 1}", i) for i in range(5)}
+    part = Part(5, "Resistencia", 0, 5)
+    stock = [StockItem(200 + i, 5, "Resistencia", 1.0, 100 + i) for i in range(5)]
+    r = await search(FakeInventory([part], stock, list(locs.values())), "resistencia", locs, max_lit=2)
+    assert r.addresses == [0, 1]
+    assert r.phrase.endswith(" Hay 5 cajones; enciendo los 2 primeros.")

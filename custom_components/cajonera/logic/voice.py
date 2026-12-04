@@ -100,6 +100,7 @@ async def voz_buscar(
     pieza_pk: int | None = None,
     pieza_pks: list[int] | None = None,
     texto: str | None = None,
+    max_lit: int = MAX_LIT,
 ) -> VoiceResult:
     """"Where is it": every matching part is searched at once and its drawers are lit, with no question."""
     try:
@@ -109,7 +110,7 @@ async def voz_buscar(
                 return VoiceResult(NO_MATCH_PHRASE, sustituir_contexto=True)
             return VoiceResult("¿Qué quieres buscar?")
         outside = await _outside_names(api, parts, locations)
-        result = await search_parts_result(api, parts, locations, outside=outside)
+        result = await search_parts_result(api, parts, locations, outside=outside, max_lit=max_lit)
     except InvenTreeError:
         return VoiceResult(DOWN_PHRASE)
     if result.phrase == DOWN_PHRASE:
@@ -121,7 +122,7 @@ async def voz_buscar(
         contexto = Context(result.part_pks[0], next(iter(drawers)) if len(drawers) == 1 else None, now)
     return VoiceResult(
         result.phrase,
-        iluminar=result.addresses[:MAX_LIT],
+        iluminar=result.addresses[:max_lit],
         bajos=low,
         contexto=contexto,
         sustituir_contexto=True,  # every search replaces the context: an older part must never be withdrawn by mistake
@@ -175,11 +176,13 @@ def _names(locations: list[Location]) -> str:
     return join_es(shown)
 
 
-def _pregunta_cajon(part: Part, frase: str, options: list[Location], light: bool = False) -> VoiceResult:
+def _pregunta_cajon(
+    part: Part, frase: str, options: list[Location], light: bool = False, max_lit: int = MAX_LIT
+) -> VoiceResult:
     return VoiceResult(
         frase,
         pregunta=Pregunta("cajon", part.pk, [loc.name for loc in options][:MAX_CANDIDATES]),
-        iluminar=[loc.address for loc in options][:MAX_LIT] if light else [],
+        iluminar=[loc.address for loc in options][:max_lit] if light else [],
     )
 
 
@@ -196,15 +199,18 @@ async def plan_voice(
     cantidad: float | None = None,
     cajon: str | None = None,
     uno: bool = False,
+    max_lit: int = MAX_LIT,
 ) -> VoiceResult | Listo:
     """Decide what a spoken write needs: a question, a refusal, or the go-ahead. Nothing is written here."""
     try:
-        return await _plan(api, locations, context, now, accion, pieza_pk, pieza_pks, texto, cantidad, cajon, uno)
+        return await _plan(
+            api, locations, context, now, accion, pieza_pk, pieza_pks, texto, cantidad, cajon, uno, max_lit
+        )
     except InvenTreeError:
         return VoiceResult(DOWN_PHRASE)
 
 
-async def _plan(api, locations, context, now, accion, pieza_pk, pieza_pks, texto, cantidad, cajon, uno):
+async def _plan(api, locations, context, now, accion, pieza_pk, pieza_pks, texto, cantidad, cajon, uno, max_lit):
     # 1. The part.
     fresh = context if context and now - context.at <= CONTEXT_TTL else None
     if pieza_pk is None and not pieza_pks and not (texto or "").strip() and accion == "retirar" and fresh:
@@ -259,7 +265,7 @@ async def _plan(api, locations, context, now, accion, pieza_pk, pieza_pks, texto
     if len(holds) > 1:
         if accion == "retirar" and fresh and fresh.part_pk == part.pk and fresh.location_pk in {loc.pk for loc in holds}:
             return Listo(part, locations[fresh.location_pk], cantidad)
-        return _pregunta_cajon(part, f"Hay {_names(holds)}, ¿en cuál?", holds, light=True)
+        return _pregunta_cajon(part, f"Hay {_names(holds)}, ¿en cuál?", holds, light=True, max_lit=max_lit)
     # The part is in no cabinet drawer.
     if accion == "anadir":
         return _pregunta_cajon(part, "¿En qué cajón la guardo?", everything)
@@ -288,15 +294,18 @@ async def voz(
     cantidad: float | None = None,
     cajon: str | None = None,
     uno: bool = False,
+    max_lit: int = MAX_LIT,
 ) -> VoiceResult:
     """One spoken order: search, or a write that is only done when nothing is missing or ambiguous."""
     if accion == "buscar":
-        return await voz_buscar(api, locations, context, now, pieza_pk=pieza_pk, pieza_pks=pieza_pks, texto=texto)
+        return await voz_buscar(
+            api, locations, context, now, pieza_pk=pieza_pk, pieza_pks=pieza_pks, texto=texto, max_lit=max_lit
+        )
     if accion not in ("anadir", "retirar", "actualizar"):
         return VoiceResult("No sé hacer eso.")
     plan = await plan_voice(
         api, locations, context, now, accion=accion, pieza_pk=pieza_pk, pieza_pks=pieza_pks, texto=texto,
-        cantidad=cantidad, cajon=cajon, uno=uno,
+        cantidad=cantidad, cajon=cajon, uno=uno, max_lit=max_lit,
     )
     if isinstance(plan, VoiceResult):
         return plan

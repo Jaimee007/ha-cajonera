@@ -15,21 +15,24 @@ simulator inside the integration plays its part. The hardware, firmware and inve
 
 ## Configuration
 
-Add the block below to `configuration.yaml` and the token to `secrets.yaml`
-(`inventree_token: "<token of the HA user in InvenTree>"`). Use the LOCAL address of InvenTree when
-possible: Home Assistant does not need to go through the tunnel.
+Add the integration in **Settings > Devices & services > Add integration > Cajonera** and enter the address of
+InvenTree and the API token of the Home Assistant user in InvenTree. Use the LOCAL address of InvenTree when possible:
+Home Assistant does not need to go through the tunnel. The connection is checked before the entry is created. Only one
+entry can exist. To change the address or the token later use **Reconfigure** on the entry.
 
-```yaml
-cajonera:
-  inventree_url: http://192.168.1.10:8000
-  inventree_token: !secret inventree_token
-  simulated_drawers:            # remove once the real controller exists
-    - {address: 0,  x: 0, y: 0}            # A1, the base
-    - {address: 3,  x: 1, y: 0}            # A2
-    - {address: 4,  x: 2, y: 0}            # A3
-    - {address: 17, x: 0, y: 1, width: 2}  # B1, double drawer (B1-B2)
-    - {address: 21, x: 2, y: 1}            # B3
-```
+Everything else is under **Configure** on the entry (see [Lights and settings](#lights-and-settings)).
+
+### Upgrading from the YAML configuration
+
+Versions before 0.4.0 were configured in `configuration.yaml`. If that block is still there, the integration copies it
+into an entry the first time it starts (the connection is not checked at that point, so an InvenTree that is down does
+not block start-up) and Home Assistant shows a repair notice. From then on the YAML is ignored: delete the `cajonera:`
+block (and `inventree_token` from `secrets.yaml` if nothing else uses it) and restart. Your sensors keep their names
+(`sensor.cajonera_mapa`, `sensor.cajonera_existencias_bajas`).
+
+The simulated drawers of the old YAML (`simulated_drawers`) are copied too, and are edited from **Configure >
+Simulated drawers** as a list with the same fields (`address`, `x`, `y`, `width`, `height`). They exist only until
+the real controller does.
 
 ## The card
 
@@ -41,6 +44,22 @@ no dashboard resource is needed. Add it to a dashboard:
 type: custom:cajonera-card
 ```
 
+The card has its own, small configuration, also available from the dashboard's visual editor:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `title` | `Cajonera` | The card's header |
+| `debounce_ms` | `300` | How long the search waits after the last key (0 to 2000) |
+
+```yaml
+type: custom:cajonera-card
+title: Taller
+debounce_ms: 400
+```
+
+The lights are **not** configured in the card: voice and services light drawers too, so the pattern has to be the same
+whoever asks. They are set in the integration's options and the card draws what the integration reports.
+
 ### Migrating from the manual zip
 
 If you installed the card by hand before, remove the old files and resource, otherwise the card is
@@ -48,6 +67,64 @@ loaded twice:
 
 - delete `/config/www/cajonera-card.js` and `/config/www/cajonera-layout.js`;
 - delete the `/local/cajonera-card.js` resource from the dashboard resources.
+
+## Lights and settings
+
+**Settings > Devices & services > Cajonera > Configure** has three screens:
+
+- **Lights of each action:** one drop-down per action, from the catalog below. The defaults are what the cabinet always did.
+- **Timings and limits:** how long each light lasts and how many drawers can be lit at once.
+- **Simulated drawers:** the drawer list, until the real controller exists.
+
+Saving reloads the integration, so a light that was on goes out.
+
+| Action | Default pattern | When |
+|---|---|---|
+| Searched | Blue, blinking | A drawer holding what was searched for |
+| Searched, low stock | Blue and orange, alternating | The same, when the part is below its minimum |
+| Found | Green, steady | The searched drawer was opened (2 s) |
+| Confirmation | Green, steady | A withdrawal or count was recorded (1 s) |
+| Confirmation, low stock | Orange, steady | The same, when it left the part below its minimum |
+| Identify | Magenta, steady | `cajonera.identificar` (3 s) |
+| Store here | Magenta, breathing | The drawer a new part should go into |
+| Selected on the card | Cyan, steady glow | A drawer tapped on the card (30 s) |
+
+An open drawer is always white and an idle one is off; neither can be changed, because an open drawer beats any order.
+
+The patterns you can pick:
+
+| Pattern | Effect |
+|---|---|
+| Blue, blinking | blinks once a second |
+| Blue and orange, alternating | swaps colour once a second |
+| Green, steady / Orange, steady / Magenta, steady | solid colour |
+| Magenta, breathing | fades in and out |
+| Magenta, fast flash / Green, fast flash / Orange, fast flash | blinks about twice as fast |
+| Cyan, steady glow | solid colour with a soft glow |
+
+The catalog avoids what the hardware reserves: red (assembly error), white (open drawer) and a slowly blinking amber (a
+drawer without address). Orange is only offered steady, flashing or alternating.
+
+| Setting | Default | Range |
+|---|---|---|
+| Search lasts | 30 s | 0.5 to 600 |
+| Found shows for | 2 s | 0.5 to 600 |
+| Confirmation shows for | 1 s | 0.5 to 600 |
+| Identify lasts | 3 s | 0.5 to 600 |
+| Selection lasts | 30 s | 0.5 to 600 |
+| Store here lasts | 30 s | 0.5 to 600 |
+| Most drawers lit at once | 10 | 1 to 31 |
+
+With more matching drawers than that limit, the answer says so ("Hay 14 cajones; enciendo los 10 primeros.") with the
+configured number.
+
+### What the map sensor reports
+
+`sensor.cajonera_mapa` lists each drawer under `cajones`. Besides `direccion`, `nombre`, `x`, `y`, `ancho`, `alto`,
+`abierto`, `bajo` and `error`, each drawer has `modo` (the action: `reposo`, `buscado`, `buscado_bajo`, `encontrado`,
+`confirmar_ok`, `confirmar_bajo`, `identificar`, `guardar`, `seleccionado` or `abierto`) and the pattern it resolves to:
+`efecto` (`solid`, `glow`, `blink`, `flash`, `alternate` or `breathe`), `rgb` (the first colour) and `rgb2` (the second
+colour, only for `alternate`, otherwise `null`). The controller will take the same three values.
 
 ## Part photos
 
@@ -129,11 +206,11 @@ All services live in the `cajonera` domain; fields and descriptions are in
 | `cajonera.categorias` | Return the InvenTree part categories |
 | `cajonera.categoria_crear` | Create a part category, or return the existing one with that name |
 | `cajonera.sugerir_cajon` | Suggest the drawer for a new part of a category (it lights nothing) |
-| `cajonera.guardar_aqui` | Light in magenta the drawer a part is going to be stored in |
-| `cajonera.guardar_apagar` | Put out the magenta store-here light (a search in progress is left alone) |
+| `cajonera.guardar_aqui` | Light the drawer a part is going to be stored in, with the store-here pattern |
+| `cajonera.guardar_apagar` | Put out the store-here light (a search in progress is left alone) |
 | `cajonera.voz` | A spoken order (search, add, withdraw, count) with the card's rules; answers a sentence and, when something is missing, a question |
-| `cajonera.seleccionar` | Light in cyan only the tapped drawer for 30 s; every other order light goes out |
-| `cajonera.seleccion_apagar` | Put out the cyan selection light (a search or store-here in progress is left alone) |
+| `cajonera.seleccionar` | Light only the tapped drawer with the selection pattern; every other order light goes out |
+| `cajonera.seleccion_apagar` | Put out the selection light (a search or store-here in progress is left alone) |
 | `cajonera.pieza_crear` | Create a part with its initial quantity in a drawer |
 | `cajonera.pieza_editar` | Change only the given details of a part |
 | `cajonera.pieza_imagen` | Set, replace or remove a part's photo. Fields: `pieza_pk` and exactly one of `imagen_base64` (the picture as base64 text, up to 3,000,000 characters), `url` (an http/https link, up to 2048 characters; the downloaded picture up to 5 MB) or `quitar` (`true` removes the photo) |

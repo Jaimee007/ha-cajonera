@@ -4,7 +4,7 @@
 
 // Same version query as the entry module (see cajonera-card.js): one instance of layout.
 const V = new URL(import.meta.url).search;
-const { fmtQty, gridCells, panelModel, rowLabel } = await import(`./cajonera-layout.js${V}`);
+const { fmtQty, gridCells, lampSpec, panelModel, rowLabel } = await import(`./cajonera-layout.js${V}`);
 
 export const MAP = "sensor.cajonera_mapa";
 export const LOW = "sensor.cajonera_existencias_bajas";
@@ -110,12 +110,14 @@ export const STYLE = `
   .cell.bajo { border-color: var(--error-color, #db4437); box-shadow: inset 0 0 0 2px var(--error-color, #db4437); }
   .cell.error { border-style: dashed; }
   .cell.selected { outline: 3px solid var(--primary-color); outline-offset: 1px; }
-  .cell.buscado .lamp, .cell.buscado_bajo .lamp { animation: blink 1s steps(2, start) infinite; }
-  .cell.buscado_bajo .lamp { animation-name: alt; }
-  .cell.guardar .lamp { animation: breathe 2.5s ease-in-out infinite; }
-  .cell.seleccionado .lamp { opacity: .8; box-shadow: inset 0 0 14px 2px rgba(255, 255, 255, .55); } /* steady glow, no blink */
+  /* The lamp draws the pattern the integration reports (efecto, rgb, rgb2), not the mode name. */
+  .lamp.fx-blink { animation: blink 1s steps(2, start) infinite; }
+  .lamp.fx-flash { animation: blink .4s steps(2, start) infinite; }
+  .lamp.fx-alternate { animation: alt 1s steps(1, end) infinite; }
+  .lamp.fx-breathe { animation: breathe 2.5s ease-in-out infinite; }
+  .lamp.fx-glow { opacity: .8; box-shadow: inset 0 0 14px 2px rgba(255, 255, 255, .55); } /* steady glow, no blink */
   @keyframes blink { 50% { opacity: .1; } }
-  @keyframes alt { 0%, 49% { background: rgb(0, 0, 255); } 50%, 100% { background: rgb(255, 120, 0); } }
+  @keyframes alt { 0%, 49% { background: var(--c1); } 50%, 100% { background: var(--c2); } }
   @keyframes breathe { 0%, 100% { opacity: .15; } 50% { opacity: .8; } }
   .base { font-size: .7em; font-weight: 400; }
   .unplaced { color: var(--secondary-text-color); font-size: .9em; margin-top: 8px; }
@@ -268,9 +270,8 @@ export const viewMethods = {
           .filter(Boolean)
           .map(esc)
           .join(" ");
-        const lamp = c.rgb.some((v) => v > 0)
-          ? `<div class="lamp" style="background: rgb(${c.rgb.map(Number).join(",")})"></div>`
-          : "";
+        const spec = lampSpec(c);
+        const lamp = spec ? `<div class="lamp ${esc(spec.cls)}" style="${esc(spec.style)}"></div>` : "";
         return `<div class="${cls}" data-addr="${addr}" role="button" tabindex="0"
             style="grid-column: ${c.col} / span ${c.colSpan}; grid-row: ${c.row} / span ${c.rowSpan}"
             title="${esc(c.nombre ?? "")} · dirección ${addr}${c.error ? " · " + esc(c.error) : ""}">

@@ -42,7 +42,8 @@ async def test_new_search_replaces_old(sim):
 async def test_low_drawer_uses_low_mode(sim):
     sim.search([17, 21], low={21})
     assert state(sim, 17).mode == "buscado"
-    assert (state(sim, 21).mode, state(sim, 21).rgb) == ("buscado_bajo", (255, 120, 0))
+    # An alternating pattern: `rgb` is the first colour (blue, as the card's animation starts), `rgb2` the orange.
+    assert (state(sim, 21).mode, state(sim, 21).rgb, state(sim, 21).rgb2) == ("buscado_bajo", (0, 0, 255), (255, 120, 0))
 
 
 async def test_opening_searched_drawer_shows_found_then_white_and_cancels_others(sim):
@@ -285,3 +286,70 @@ async def test_identify_still_a_short_overlay(sim):
     assert state(sim, 21).mode == "seleccionado"
     await asyncio.sleep(0.1)
     assert state(sim, 17).mode == "reposo"
+
+
+# Patterns and timings come from Settings
+
+from logic.settings import Settings
+
+
+async def test_default_states_carry_effect_and_second_colour():
+    sim = DrawerSimulator(DRAWERS, **FAST)
+    sim.search([0, 17], low={17})
+    assert (state(sim, 0).effect, state(sim, 0).rgb, state(sim, 0).rgb2) == ("blink", (0, 0, 255), None)
+    assert (state(sim, 17).effect, state(sim, 17).rgb, state(sim, 17).rgb2) == ("alternate", (0, 0, 255), (255, 120, 0))
+    assert (state(sim, 21).effect, state(sim, 21).rgb, state(sim, 21).rgb2) == ("solid", (0, 0, 0), None)
+
+
+async def test_custom_settings_change_the_pattern():
+    settings = Settings.from_options({"patterns": {"buscado": "green_flash"}})
+    sim = DrawerSimulator(DRAWERS, settings=settings, **FAST)
+    sim.search([0], low=set())
+    assert (state(sim, 0).mode, state(sim, 0).effect, state(sim, 0).rgb) == ("buscado", "flash", (0, 255, 0))
+
+
+async def test_open_drawer_stays_white_whatever_the_settings():
+    sim = DrawerSimulator(DRAWERS, settings=Settings.from_options({"patterns": {"buscado": "green_flash"}}), **FAST)
+    sim.set_open(21, True)
+    assert (state(sim, 21).mode, state(sim, 21).rgb) == ("abierto", (255, 255, 255))
+
+
+async def test_settings_timings_are_used():
+    sim = DrawerSimulator(DRAWERS, settings=Settings.from_options({"search_seconds": 0.5}))
+    sim.search([0], low=set())
+    await asyncio.sleep(0.2)
+    assert state(sim, 0).mode == "buscado"
+    await asyncio.sleep(0.5)
+    assert state(sim, 0).mode == "reposo"
+
+
+async def test_explicit_seconds_win_over_settings():
+    sim = DrawerSimulator(DRAWERS, search_seconds=0.05, settings=Settings.from_options({"search_seconds": 30}))
+    sim.search([0], low=set())
+    await asyncio.sleep(0.15)
+    assert state(sim, 0).mode == "reposo"
+
+
+async def test_store_here_uses_the_configured_seconds():
+    sim = DrawerSimulator(DRAWERS, settings=Settings.from_options({"store_seconds": 0.5}), **FAST)
+    sim.store_here(0)
+    await asyncio.sleep(0.2)
+    assert state(sim, 0).mode == "guardar"
+    await asyncio.sleep(0.5)
+    assert state(sim, 0).mode == "reposo"
+
+
+async def test_close_cancels_every_timer_without_notifying():
+    sim = DrawerSimulator(DRAWERS, search_seconds=0.05, select_seconds=0.05, found_seconds=0.05, flash_seconds=0.05,
+                          identify_seconds=0.05)
+    sim.search([0], low=set())
+    sim.identify(17)
+    calls = []
+    sim.add_listener(lambda: calls.append(1))
+    sim.close()
+    await asyncio.sleep(0.2)
+    assert calls == []
+    assert sim._search_timer is None and sim._store_timer is None and sim._select_timer is None
+    sim.select(21)
+    sim.close()
+    assert sim._select_timer is None

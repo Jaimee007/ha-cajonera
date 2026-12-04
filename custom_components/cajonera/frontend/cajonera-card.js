@@ -13,7 +13,7 @@
 // (the integration serves `cajonera-card.js?v=<version>`), so a release can never
 // mix a new card with cached views or layout. Empty when loaded without a query.
 const V = new URL(import.meta.url).search;
-const { createSequencer, debounceMs, defaultDrawer, fmtQty, isHttpUrl, litFromRows, minChars, parseQty, photoPlan, suggestionRows } =
+const { createSequencer, defaultDrawer, fmtQty, isHttpUrl, litFromRows, minChars, parseQty, photoPlan, resolveCardConfig, suggestionRows } =
   await import(`./cajonera-layout.js${V}`);
 const { LOW, MAP, NEW_CATEGORY, STYLE, byName, esc, photoKey, viewMethods, withdrawKey } = await import(`./cajonera-views.js${V}`);
 const { createImageUrls, fileToJpegBase64 } = await import(`./cajonera-images.js${V}`);
@@ -91,6 +91,16 @@ class CajoneraCard extends HTMLElement {
 
   setConfig(config) {
     this._config = config || {};
+  }
+
+  // The dashboard's visual editor: loaded on demand, with this module's own version query like its siblings.
+  static async getConfigElement() {
+    await import(`./cajonera-editor.js${V}`);
+    return document.createElement("cajonera-card-editor");
+  }
+
+  static getStubConfig() {
+    return {};
   }
 
   getCardSize() {
@@ -190,7 +200,7 @@ class CajoneraCard extends HTMLElement {
       return;
     }
     this._pruneLights(value); // do not wait for the answer to put out what the new text rules out
-    this._timer = setTimeout(() => this._suggest(value.trim()), debounceMs);
+    this._timer = setTimeout(() => this._suggest(value.trim()), resolveCardConfig(this._config).debounceMs);
   }
 
   async _suggest(texto) {
@@ -994,7 +1004,7 @@ class CajoneraCard extends HTMLElement {
       { ficha: () => this._sheetHtml(), crear: () => this._createHtml(), editar: () => this._editHtml() }[this._screen]?.() ??
       this._searchHtml();
     root.innerHTML = `<style>${STYLE}</style>
-      <ha-card header="${esc(this._config?.title ?? "Cajonera")}">
+      <ha-card header="${esc(resolveCardConfig(this._config).title)}">
         <div class="wrap">
           <div data-live="warn">${this._warnHtml()}</div>
           ${body}

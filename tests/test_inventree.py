@@ -585,3 +585,33 @@ async def test_error_text_never_carries_the_token(misbehaving_base, operation):
     assert SECRET not in str(err.value)
     assert SECRET not in repr(err.value)
     assert "Authorization" not in str(err.value)
+
+
+async def test_check_connection_asks_for_one_part_with_the_token(srv, client):
+    srv.add("GET", "/api/part/", [])
+    await client.check_connection()
+    ((_, path, query, headers, _),) = srv.calls("GET")
+    assert (path, query["limit"], headers["Authorization"]) == ("/api/part/", "1", "Token abc")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_check_connection_reports_a_rejected_token(srv, client, status):
+    srv.add("GET", "/api/part/", {"detail": "no"}, status=status)
+    with pytest.raises(InvenTreeError) as err:
+        await client.check_connection()
+    assert err.value.status == status
+
+
+async def test_check_connection_reports_an_unreachable_server(srv):
+    async with aiohttp.ClientSession() as session:
+        dead = InvenTreeClient(session, "http://127.0.0.1:9", "abc", timeout=0.3)
+        with pytest.raises(InvenTreeError) as err:
+            await dead.check_connection()
+    assert err.value.status is None
+
+
+@pytest.mark.parametrize("status, expected", [(401, "invalid_auth"), (403, "invalid_auth"), (404, "cannot_connect"),
+                                              (500, "cannot_connect"), (None, "cannot_connect")])
+def test_connection_problem_tells_a_bad_token_from_an_unreachable_server(status, expected):
+    from logic.inventree import connection_problem
+    assert connection_problem(InvenTreeError("x", status=status)) == expected
