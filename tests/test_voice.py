@@ -272,8 +272,13 @@ async def test_anadir_confirmation():
 
 
 async def test_actualizar_confirmation():
-    r = await run(huevos(12), accion="actualizar", pieza_pk=5, cantidad=8)
+    r = await run(huevos(12, minimum=0), accion="actualizar", pieza_pk=5, cantidad=8)
     assert r.frase == "Hecho. He dejado Huevos en 8 en el B1. El B1 tiene ahora 8."
+
+
+async def test_actualizar_below_minimum_warns():
+    r = await run(huevos(12, minimum=10), accion="actualizar", pieza_pk=5, cantidad=8)
+    assert r.frase == "Hecho. He dejado Huevos en 8 en el B1. El B1 tiene ahora 8, por debajo del mínimo de 10."
 
 
 async def test_retirar_low_stock_warning_is_kept():

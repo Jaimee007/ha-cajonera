@@ -1,4 +1,6 @@
+import pytest
 from fakes import FakeInventory
+from logic.inventree import InvenTreeError
 from logic.models import Location, Part, StockItem
 
 
@@ -56,3 +58,46 @@ async def test_create_part_with_zero_quantity_adds_no_stock():
     part = await inv.create_part("M5", 8, 11, 0)
     assert [s for s in inv.stock.values() if s.part_pk == part.pk] == []
     assert inv.parts[part.pk].total_stock == 0
+
+
+async def test_set_part_image_stores_bytes_and_sets_image_and_thumbnail():
+    inv = _inv()
+    await inv.set_part_image(5, b"\xff\xd8\xff", "foto.jpg", "image/jpeg")
+    assert inv.images[5] == b"\xff\xd8\xff"
+    part = inv.parts[5]
+    assert part.image and part.thumbnail
+    assert inv.media[part.image] == (b"\xff\xd8\xff", "image/jpeg")
+    assert (await inv.fetch_media(part.image)) == (b"\xff\xd8\xff", "image/jpeg")
+
+
+async def test_clear_part_image_empties_fields_and_bytes():
+    inv = _inv()
+    await inv.set_part_image(5, b"abc", "foto.png", "image/png")
+    await inv.clear_part_image(5)
+    assert (inv.parts[5].image, inv.parts[5].thumbnail) == ("", "")
+    assert 5 not in inv.images
+
+
+async def test_fake_fetch_media_unknown_path_and_failures_raise():
+    inv = _inv()
+    with pytest.raises(InvenTreeError):
+        await inv.fetch_media("/media/part_images/none.jpg")
+    inv.fail_on.add("set_part_image")
+    with pytest.raises(InvenTreeError):
+        await inv.set_part_image(5, b"abc", "foto.png", "image/png")
+
+
+async def test_fake_fetch_media_applies_the_same_path_guard():
+    inv = _inv()
+    inv.media["/media/part_images/../x.jpg"] = (b"x", "image/jpeg")
+    inv.media["/other/x.jpg"] = (b"x", "image/jpeg")
+    for path in ("/media/part_images/../x.jpg", "/other/x.jpg", "/media/part_images/%2e%2e/x.jpg"):
+        with pytest.raises(InvenTreeError):
+            await inv.fetch_media(path)
+
+
+async def test_fake_set_image_on_part_without_photo_does_not_touch_empty_media_key():
+    inv = _inv()
+    inv.media[""] = (b"keep", "x")
+    await inv.set_part_image(5, b"abc", "a.png", "image/png")
+    assert inv.media[""] == (b"keep", "x")

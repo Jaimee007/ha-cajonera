@@ -17,6 +17,7 @@ from .inventree import InvenTreeError
 from .models import Location, StockItem
 from .phrases import fmt_qty
 from .search import DOWN_PHRASE
+from .withdraw import _by_drawer
 
 INVALID_QTY = "Dime una cantidad válida."
 UNKNOWN_DRAWER = "Ese cajón no está en el inventario."
@@ -74,10 +75,18 @@ async def _tidy_drawer(api, part_pk: int, location: Location) -> None:
             await api.set_keep_when_empty(survivor.pk)
 
 
-async def _finish(api, phrase: str, part_pk: int, location: Location) -> OpResult:
+async def _finish(
+    api, phrase: str, part_pk: int, location: Location, locations: dict[int, Location] | None = None
+) -> OpResult:
+    """Build the success result. With `locations`, a part now below its minimum is warned about."""
     low = False
     try:
-        low = (await api.get_part(part_pk)).is_low
+        part = await api.get_part(part_pk)
+        low = part.is_low
+        if low and locations is not None:
+            drawers = _by_drawer(await api.stock_for_part(part_pk), locations)
+            total = f", {fmt_qty(part.total_stock)} en total" if len(drawers) > 1 else ""
+            phrase = f"{phrase.removesuffix('.')}{total}, por debajo del mínimo de {fmt_qty(part.minimum_stock)}."
     except InvenTreeError:
         # The write is done; only the "running low" detail is missing.
         pass
@@ -131,7 +140,9 @@ async def count_drawer(
             item = await _single_item(api, items, location, writes)
             writes.started = True
             await api.count_stock(item.pk, quantity, notes)
-        return await _finish(api, f"Hecho. El {location.name} tiene ahora {fmt_qty(quantity)}.", part_pk, location)
+        return await _finish(
+            api, f"Hecho. El {location.name} tiene ahora {fmt_qty(quantity)}.", part_pk, location, locations
+        )
     except InvenTreeError:
         return OpResult(MAYBE_STOCK if writes.started else DOWN_PHRASE)
 

@@ -41,6 +41,9 @@ class Part:
     category_pk: int | None = None
     description: str = ""
     keywords: str = ""
+    # Media paths of the part photo; both are "" when the part has none (InvenTree's placeholder does not count).
+    image: str = ""
+    thumbnail: str = ""
 
     @property
     def is_low(self) -> bool:

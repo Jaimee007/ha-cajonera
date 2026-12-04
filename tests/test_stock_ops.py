@@ -1,5 +1,6 @@
 import pytest
 
+from logic.inventree import InvenTreeError
 from logic.models import Location, Part, StockItem
 from logic.stock_ops import MAYBE_STOCK, OpResult, add_to_drawer, count_drawer, move_between
 from logic.search import DOWN_PHRASE
@@ -74,6 +75,52 @@ async def test_count_in_empty_drawer_creates_stock():
     r = await count_drawer(fake, 5, 18, 6, LOCS)
     assert r.phrase == "Hecho. El B3 tiene ahora 6." and r.done
     assert [s.quantity for s in fake.stock.values() if s.location_pk == 12] == [6]
+
+
+async def test_count_below_minimum_one_drawer_warns():
+    fake = fake_with([item(9, 40)], minimum=10)
+    r = await count_drawer(fake, 5, 17, 8, LOCS)
+    assert r.phrase == "Hecho. El B1 tiene ahora 8, por debajo del mínimo de 10."
+    assert r.done and r.low
+
+
+async def test_count_below_minimum_several_drawers_says_total():
+    fake = fake_with([item(9, 5), item(10, 3, loc=12)], minimum=10)
+    r = await count_drawer(fake, 5, 17, 3, LOCS)
+    assert r.phrase == "Hecho. El B1 tiene ahora 3, 6 en total, por debajo del mínimo de 10."
+    assert r.done and r.low
+
+
+async def test_count_at_or_above_minimum_has_no_warning():
+    fake = fake_with([item(9, 40)], minimum=10)
+    r = await count_drawer(fake, 5, 17, 10, LOCS)
+    assert r.phrase == "Hecho. El B1 tiene ahora 10." and not r.low
+    fake = fake_with([item(9, 40)], minimum=10)
+    r = await count_drawer(fake, 5, 17, 25, LOCS)
+    assert r.phrase == "Hecho. El B1 tiene ahora 25." and not r.low
+
+
+async def test_count_without_minimum_has_no_warning():
+    fake = fake_with([item(9, 40)], minimum=0)
+    r = await count_drawer(fake, 5, 17, 0, LOCS)
+    assert r.phrase == "Hecho. El B1 tiene ahora 0." and not r.low
+
+
+async def test_count_below_minimum_keeps_old_phrase_when_stock_reread_fails():
+    fake = fake_with([item(9, 40)], minimum=10)
+    original = fake.stock_for_part
+    calls = 0
+
+    async def flaky(part_pk):
+        nonlocal calls
+        calls += 1
+        if calls > 1:  # the first call is the count's own lookup
+            raise InvenTreeError("down")
+        return await original(part_pk)
+
+    fake.stock_for_part = flaky
+    r = await count_drawer(fake, 5, 17, 8, LOCS)
+    assert r.phrase == "Hecho. El B1 tiene ahora 8." and r.done and r.low
 
 
 async def test_move_all_and_partial():

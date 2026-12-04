@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from .catalog import (
@@ -24,6 +24,7 @@ from .catalog import (
 )
 from .announce import spoken_action
 from .context import context_after_search
+from .images import ONE_THING, REFUSED_URL, ImageError, decode_base64_image, set_part_photo, version_token
 from .inventree import InvenTreeError
 from .low_stock import LowStockReport, low_stock_report
 from .models import Location
@@ -39,6 +40,13 @@ _LOGGER = logging.getLogger(__name__)
 DEADLINE = 3.5  # seconds; below the Lambda's 4 s budget
 # An idempotent write (a PATCH, a find-or-create) can be repeated safely, so it says nothing about quantities.
 MAYBE_SAVED = "No sé si se ha guardado. Revisa antes de repetirlo."
+# Photos are card-only and slow (a download, a multipart upload through the tunnel), so they get a longer budget.
+IMAGE_DEADLINE = 25.0
+MAYBE_PHOTO_SAVED = "No sé si se ha guardado la foto. Revisa antes de repetirlo."
+
+
+async def _no_remote_fetch(url: str) -> bytes:
+    raise ImageError(REFUSED_URL)
 
 
 class Cajonera:
@@ -51,10 +59,15 @@ class Cajonera:
         on_notices: Callable[[list[str]], None] | None = None,
         on_change: Callable[[], None] | None = None,
         on_announce: Callable[[dict], None] | None = None,
+        image_deadline: float = IMAGE_DEADLINE,
+        fetch_remote: Callable[[str], Awaitable[bytes]] | None = None,
     ):
         self.api = api
         self.simulator = simulator
         self.deadline = deadline
+        self.image_deadline = image_deadline
+        # Downloads a picture from a link; the Home Assistant layer supplies the real, address-checked one.
+        self.fetch_remote = fetch_remote or _no_remote_fetch
         self.now = now
         self.on_notices = on_notices or (lambda notices: None)
         self.on_change = on_change or (lambda: None)
@@ -161,9 +174,9 @@ class Cajonera:
             return False
         return True
 
-    async def _bounded(self, coro, on_timeout):
+    async def _bounded(self, coro, on_timeout, deadline: float | None = None):
         try:
-            return await asyncio.wait_for(coro, self.deadline)
+            return await asyncio.wait_for(coro, self.deadline if deadline is None else deadline)
         except asyncio.TimeoutError:
             return on_timeout
 
@@ -382,6 +395,45 @@ class Cajonera:
         # None means "not provided" (an unfilled slot); an empty string clears a field.
         changes = {key: value for key, value in changes.items() if value is not None}
         return await self._write(lambda: edit_part(self.api, pieza_pk, changes), maybe=MAYBE_SAVED)
+
+    async def pieza_imagen(
+        self,
+        pieza_pk: int,
+        imagen_base64: str | None = None,
+        url: str | None = None,
+        quitar: bool = False,
+    ) -> dict:
+        """Set a part's photo from uploaded bytes or a link, or remove it; exactly one of the three.
+
+        Runs under the photo deadline, not the voice one. A success carries `imagen`, the new version token;
+        a failure or a timeout carries none, so the card keeps what it shows."""
+        return await self._bounded(
+            self._pieza_imagen(pieza_pk, imagen_base64, url, bool(quitar)),
+            {"frase": MAYBE_PHOTO_SAVED, "hecho": False},
+            self.image_deadline,
+        )
+
+    async def _pieza_imagen(self, pieza_pk: int, imagen_base64: str | None, url: str | None, quitar: bool) -> dict:
+        if (imagen_base64 is not None) + (url is not None) + quitar != 1:
+            return {"frase": ONE_THING, "hecho": False}
+        data = None
+        if imagen_base64 is not None:
+            try:
+                data = decode_base64_image(imagen_base64)
+            except ImageError as err:
+                return {"frase": err.phrase, "hecho": False}
+        answer = await set_part_photo(self.api, pieza_pk, data=data, url=url, remove=quitar, fetch=self.fetch_remote)
+        if not answer["hecho"]:
+            return answer
+        self.on_change()
+        if quitar:
+            answer["imagen"] = ""
+            return answer
+        try:
+            answer["imagen"] = version_token(await self.api.get_part(pieza_pk))
+        except InvenTreeError:
+            pass  # saved; the card refreshes through on_change and learns the token from its next read
+        return answer
 
     async def _write(self, op, with_part_pk: bool = False, maybe: str = MAYBE_STOCK, announce=None) -> dict:
         """Run a stock or catalog write under the deadline and apply its side effects.

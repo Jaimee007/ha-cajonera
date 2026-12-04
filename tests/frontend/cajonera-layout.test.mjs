@@ -7,9 +7,11 @@ import {
   createSequencer,
   fmtQty,
   gridCells,
+  isHttpUrl,
   litFromRows,
   minChars,
   panelModel,
+  photoPlan,
   parseQty,
   rowLabel,
   suggestionRows,
@@ -277,4 +279,44 @@ test("panelModel: an empty drawer says so, with the server's phrase when there i
 
 test("panelModel: a drawer without a name is titled with a question mark", () => {
   assert.equal(panelModel({ tipo: "cajon", cajon: null, direccion: 17, piezas: [] }).title, "Cajón ?");
+});
+
+test("photoPlan: nothing chosen is none", () => {
+  assert.deepEqual(photoPlan({}), { kind: "none" });
+  assert.deepEqual(photoPlan({ file: null, url: "" }), { kind: "none" });
+  assert.deepEqual(photoPlan(undefined), { kind: "none" });
+});
+
+test("photoPlan: a picked file", () => {
+  const file = { nombre: "a.jpg", base64: "AA" };
+  assert.deepEqual(photoPlan({ file, url: "" }), { kind: "file", file });
+});
+
+test("photoPlan: a URL, trimmed", () => {
+  assert.deepEqual(photoPlan({ file: null, url: "  https://a/b.png " }), { kind: "url", url: "https://a/b.png" });
+});
+
+test("photoPlan: a file wins over a URL", () => {
+  const file = { nombre: "a.jpg", base64: "AA" };
+  assert.deepEqual(photoPlan({ file, url: "https://a/b.png" }), { kind: "file", file });
+});
+
+test("photoPlan: a blank or whitespace URL is none", () => {
+  assert.deepEqual(photoPlan({ url: "   " }), { kind: "none" });
+  assert.deepEqual(photoPlan({ url: "\t\n" }), { kind: "none" });
+});
+
+test("isHttpUrl: only http and https URLs with a host", () => {
+  assert.equal(isHttpUrl("https://a/b.png"), true);
+  assert.equal(isHttpUrl("http://x"), true);
+  assert.equal(isHttpUrl("ftp://x"), false);
+  assert.equal(isHttpUrl("javascript:alert(1)"), false);
+  assert.equal(isHttpUrl("data:image/png;base64,AA"), false);
+  assert.equal(isHttpUrl(""), false);
+});
+
+test("isHttpUrl: not a URL at all, or no host", () => {
+  assert.equal(isHttpUrl("foto.jpg"), false);
+  assert.equal(isHttpUrl("http://"), false);
+  assert.equal(isHttpUrl(null), false);
 });

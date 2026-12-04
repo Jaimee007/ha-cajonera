@@ -5,7 +5,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from logic.inventree import InvenTreeClient, InvenTreeError
+from logic.inventree import InvenTreeClient, InvenTreeError, MediaTooLarge
 from logic.models import Category, Location, Part, StockItem
 
 
@@ -18,13 +18,37 @@ class FakeServer:
     def __init__(self):
         self.routes = {}  # (method, path) -> list of (status, payload) or callables
         self.requests = []  # (method, path, query dict, headers, json body)
+        self.multipart = []  # (method, path, {field: (filename, content type, bytes) or text})
+        self.raw = {}  # path -> (status, bytes, content type, extra headers) for non-JSON answers
 
     def add(self, method, path, payload=None, status=200, delay=0.0):
         self.routes.setdefault((method, path), []).append((status, payload, delay))
 
     async def handle(self, request: web.Request):
-        body = await request.json() if request.can_read_body else None
+        body = None
+        if request.can_read_body:
+            if request.content_type.startswith("multipart/"):
+                form = await request.post()
+                fields = {}
+                for name, value in form.items():
+                    if isinstance(value, web.FileField):
+                        fields[name] = (value.filename, value.content_type, value.file.read())
+                    else:
+                        fields[name] = value
+                self.multipart.append((request.method, request.path, fields))
+            else:
+                body = await request.json()
         self.requests.append((request.method, request.path, dict(request.query), dict(request.headers), body))
+        if request.method == "GET" and request.path == "/media/part_images/stream.jpg":
+            # No Content-Length: the size can only be enforced while reading chunks.
+            resp = web.StreamResponse(headers={"Content-Type": "image/jpeg"})
+            await resp.prepare(request)
+            for _ in range(3):
+                await resp.write(b"x" * 60)
+            return resp
+        if request.method == "GET" and request.path in self.raw:
+            status, data, content_type, headers = self.raw[request.path]
+            return web.Response(body=data, status=status, content_type=content_type, headers=headers)
         answers = self.routes.get((request.method, request.path))
         if not answers:
             return web.json_response({"detail": "not found"}, status=404)
@@ -365,3 +389,199 @@ async def test_new_write_endpoints_raise_inventree_error_on_http_error(srv, clie
 async def test_get_location_maps_name(srv, client):
     srv.add("GET", "/api/stock/location/7/", {"pk": 7, "name": "Nevera", "parent": None})
     assert await client.get_location(7) == Location(7, "Nevera", None)
+
+
+# Part photos
+
+async def test_part_maps_image_only_when_set(srv, client):
+    srv.add("GET", "/api/part/", [
+        {"pk": 1, "name": "A", "image": None, "thumbnail": "/static/img/blank_image.thumbnail.png"},
+        {"pk": 2, "name": "B", "image": "/media/part_images/a.jpg",
+         "thumbnail": "/media/part_images/a.thumbnail.jpg"},
+    ])
+    plain, photo = await client.search_parts("x")
+    assert (plain.image, plain.thumbnail) == ("", "")
+    assert (photo.image, photo.thumbnail) == ("/media/part_images/a.jpg", "/media/part_images/a.thumbnail.jpg")
+
+
+async def test_fetch_media_returns_bytes_and_type(srv, client):
+    srv.raw["/media/part_images/a.jpg"] = (200, b"\xff\xd8\xffdata", "image/jpeg", {})
+    assert await client.fetch_media("/media/part_images/a.jpg") == (b"\xff\xd8\xffdata", "image/jpeg")
+    ((_, _, _, headers, _),) = srv.requests
+    assert headers["Authorization"] == "Token abc"
+
+
+@pytest.mark.parametrize("path", [
+    "/media/other/a.jpg",
+    "/api/part/",
+    "http://evil.example/media/part_images/a.jpg",
+    "/media/part_images/../secret.jpg",
+    "/media/part_images/a..jpg",
+    "/media/part_images/%2e%2e/%2e%2e/api/user/me/",
+    "/media/part_images/.%2e/x",
+    "/media/part_images/%2E%2E/x",
+    "/media/part_images/%2E%2E%2fx",
+    "/media/part_images/a%2fb.jpg",
+    "//host/media/part_images/a.jpg",
+    "/media/part_images//host/a.jpg",
+    "/media/part_images/?../a.jpg",
+    "/media/part_images/a.jpg?x=1",
+    "/media/part_images/a.jpg#frag",
+    "/media/part_images/a;b.jpg",
+    "/media/part_images/a\\b.jpg",
+    "/media/part_images/./a.jpg",
+    "/media/part_images/",
+    "",
+])
+async def test_fetch_media_refuses_other_paths_and_dotdot(srv, client, path):
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media(path)
+    assert srv.requests == []
+
+
+async def test_fetch_media_401_and_oversize_raise(srv, client, monkeypatch):
+    srv.raw["/media/part_images/locked.jpg"] = (401, b"no", "text/plain", {})
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media("/media/part_images/locked.jpg")
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 100)
+    srv.raw["/media/part_images/big.jpg"] = (200, b"x" * 101, "image/jpeg", {})
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media("/media/part_images/big.jpg")
+    srv.raw["/media/part_images/ok.jpg"] = (200, b"x" * 100, "image/jpeg", {})
+    assert (await client.fetch_media("/media/part_images/ok.jpg"))[0] == b"x" * 100
+
+
+async def test_set_part_image_sends_multipart_image_field(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"pk": 7})
+    await client.set_part_image(7, b"\xff\xd8\xffdata", "foto.jpg", "image/jpeg")
+    ((method, path, fields),) = srv.multipart
+    assert (method, path) == ("PATCH", "/api/part/7/")
+    assert fields == {"image": ("foto.jpg", "image/jpeg", b"\xff\xd8\xffdata")}
+    ((_, _, _, headers, _),) = srv.requests
+    assert headers["Authorization"] == "Token abc"
+
+
+async def test_set_part_image_failure_raises(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"image": ["bad"]}, status=400)
+    with pytest.raises(InvenTreeError):
+        await client.set_part_image(7, b"x", "foto.jpg", "image/jpeg")
+
+
+async def test_clear_part_image_patches_null_image(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"pk": 7})
+    await client.clear_part_image(7)
+    ((method, path, _, _, body),) = srv.calls("PATCH")
+    assert (method, path, body) == ("PATCH", "/api/part/7/", {"image": None})
+
+
+async def test_clear_part_image_failure_raises(srv, client):
+    srv.add("PATCH", "/api/part/7/", {"image": ["bad"]}, status=400)
+    with pytest.raises(InvenTreeError):
+        await client.clear_part_image(7)
+
+
+async def test_fetch_media_aborts_streamed_body_above_limit(srv, client, monkeypatch):
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 100)
+    with pytest.raises(InvenTreeError):
+        await client.fetch_media("/media/part_images/stream.jpg")
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 180)
+    assert (await client.fetch_media("/media/part_images/stream.jpg"))[0] == b"x" * 180
+
+
+@pytest.mark.parametrize("path", [
+    "/media/part_images/part_13_img.jpg",
+    "/media/part_images/thumbnails/abc.jpg.thumbnail.jpg",
+    "/media/part_images/my photo-1.png",
+])
+async def test_fetch_media_accepts_plain_nested_paths(srv, client, path):
+    srv.raw[path] = (200, b"img", "image/png", {})
+    assert await client.fetch_media(path) == (b"img", "image/png")
+
+
+async def test_http_error_carries_the_status(srv, client):
+    with pytest.raises(InvenTreeError) as err:
+        await client.get_part(404404)  # no route: the fake server answers 404
+    assert err.value.status == 404
+    srv.raw["/media/part_images/gone.jpg"] = (404, b"no", "text/plain", {})
+    with pytest.raises(InvenTreeError) as err:
+        await client.fetch_media("/media/part_images/gone.jpg")
+    assert err.value.status == 404
+
+
+async def test_connection_error_has_no_status():
+    async with aiohttp.ClientSession() as session:
+        client = InvenTreeClient(session, "http://127.0.0.1:1", "abc", timeout=1)
+        with pytest.raises(InvenTreeError) as err:
+            await client.get_part(1)
+    assert err.value.status is None
+
+
+async def test_oversize_media_raises_media_too_large(srv, client, monkeypatch):
+    monkeypatch.setattr("logic.inventree.MAX_VIEW", 100)
+    srv.raw["/media/part_images/big.jpg"] = (200, b"x" * 101, "image/jpeg", {})
+    with pytest.raises(MediaTooLarge):
+        await client.fetch_media("/media/part_images/big.jpg")
+    with pytest.raises(MediaTooLarge):
+        await client.fetch_media("/media/part_images/stream.jpg")  # no Content-Length: caught while reading
+    srv.raw["/media/part_images/locked.jpg"] = (401, b"no", "text/plain", {})
+    with pytest.raises(InvenTreeError) as err:
+        await client.fetch_media("/media/part_images/locked.jpg")
+    assert not isinstance(err.value, MediaTooLarge)
+
+
+# The token must never reach an InvenTreeError text: Home Assistant logs it, and aiohttp's own exceptions
+# (ClientResponseError, TooManyRedirects) carry the request headers in their repr.
+SECRET = "s3cr3t-token-value"
+
+
+async def _malformed_server():
+    """A raw socket that answers every request with an HTTP response aiohttp refuses to parse."""
+
+    async def handle(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", server.close
+
+
+async def _redirect_loop_server():
+    async def loop(request):
+        raise web.HTTPTemporaryRedirect(request.path)  # 307 keeps the method and the body
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", loop)
+    server = TestServer(app)
+    await server.start_server()
+    return str(server.make_url("")).rstrip("/"), server.close
+
+
+@pytest.fixture(params=[_malformed_server, _redirect_loop_server], ids=["malformed", "redirect-loop"])
+async def misbehaving_base(request):
+    base, close = await request.param()
+    yield base
+    result = close()
+    if asyncio.iscoroutine(result):
+        await result
+
+
+_OPERATIONS = {
+    "get_part": lambda c: c.get_part(1),
+    "fetch_media": lambda c: c.fetch_media("/media/part_images/a.jpg"),
+    "set_part_image": lambda c: c.set_part_image(1, b"x", "a.jpg", "image/jpeg"),
+    "clear_part_image": lambda c: c.clear_part_image(1),
+}
+
+
+@pytest.mark.parametrize("operation", sorted(_OPERATIONS))
+async def test_error_text_never_carries_the_token(misbehaving_base, operation):
+    base = misbehaving_base
+    async with aiohttp.ClientSession() as session:
+        client = InvenTreeClient(session, base, SECRET, timeout=2)
+        with pytest.raises(InvenTreeError) as err:
+            await _OPERATIONS[operation](client)
+    assert SECRET not in str(err.value)
+    assert SECRET not in repr(err.value)
+    assert "Authorization" not in str(err.value)

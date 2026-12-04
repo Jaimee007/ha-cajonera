@@ -734,3 +734,126 @@ async def test_voz_failed_search_keeps_the_context():
     fake.fail_on = {"get_part"}
     await caj.voz("buscar", pieza_pk=5)
     assert caj.context == before
+
+
+# ---- part photos --------------------------------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+def photo_cajonera(**kwargs):
+    fake = stocked()
+    caj = Cajonera(fake, DrawerSimulator([Drawer(0, 0, 0), Drawer(17, 0, 1)]), now=lambda: NOW, **kwargs)
+    return fake, caj
+
+
+async def test_photo_service_saves_and_answers_with_the_token():
+    import base64
+    from logic.images import version_token
+
+    fake, caj = photo_cajonera(deadline=0.3)
+    r = await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    assert r["frase"] == "Foto guardada." and r["hecho"] is True
+    assert r["imagen"] == version_token(fake.parts[5]) != ""
+    assert fake.images[5] == PNG
+
+
+async def test_photo_service_needs_no_sync_and_works_while_the_cabinet_is_unsynced():
+    fake, caj = photo_cajonera(deadline=0.3)
+    assert not caj.synced
+    r = await caj.pieza_imagen(5, imagen_base64="aGVsbG8=")  # not an image, but it is answered, not "down"
+    assert r == {"frase": "No es una imagen válida.", "hecho": False}  # no token: nothing changed, the card keeps its own
+
+
+async def test_photo_service_from_url_uses_the_injected_fetch():
+    fetched = []
+
+    async def fetch_remote(url):
+        fetched.append(url)
+        return PNG
+
+    fake, caj = photo_cajonera(fetch_remote=fetch_remote)
+    r = await caj.pieza_imagen(5, url="https://img.example/a.png")
+    assert fetched == ["https://img.example/a.png"]
+    assert r["hecho"] is True and fake.images[5] == PNG
+
+
+async def test_photo_service_without_a_fetcher_refuses_urls():
+    fake, caj = photo_cajonera()
+    r = await caj.pieza_imagen(5, url="https://img.example/a.png")
+    assert r["frase"] == "Esa dirección no es válida o no se puede usar." and r["hecho"] is False
+    assert fake.images == {}
+
+
+async def test_photo_service_one_thing_only():
+    fake, caj = photo_cajonera()
+    r = await caj.pieza_imagen(5)
+    assert r["frase"] == "Indica una sola cosa: subir, enlazar o quitar la foto." and r["hecho"] is False
+    r = await caj.pieza_imagen(5, imagen_base64="aGVsbG8=", quitar=True)
+    assert r["frase"] == "Indica una sola cosa: subir, enlazar o quitar la foto."
+
+
+async def test_photo_service_remove():
+    import base64
+
+    fake, caj = photo_cajonera()
+    await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    r = await caj.pieza_imagen(5, quitar=True)
+    assert r == {"frase": "Foto quitada.", "hecho": True, "imagen": ""}
+    assert fake.images == {}
+
+
+async def test_photo_service_has_its_own_deadline():
+    import base64
+
+    fake, caj = photo_cajonera(deadline=0.2, image_deadline=2.0)
+    fake.delay = 0.5  # slower than the 0.2 s deadline of every other service, well within the photo one
+    r = await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    assert r["frase"] == "Foto guardada." and r["hecho"] is True
+    # the ordinary deadline still applies to everything else
+    assert (await caj.sugerir("tornillo")) == {"sugerencias": []}
+
+
+async def test_photo_timeout_says_maybe_saved():
+    import base64
+
+    fake, caj = photo_cajonera(deadline=0.2, image_deadline=0.2)
+    fake.delay = 0.5
+    r = await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    assert r == {"frase": "No sé si se ha guardado la foto. Revisa antes de repetirlo.", "hecho": False}
+
+
+async def test_photo_change_fires_on_change():
+    import base64
+
+    changes = []
+    fake, caj = photo_cajonera(on_change=lambda: changes.append(1))
+    await caj.pieza_imagen(5, imagen_base64="aGVsbG8=")  # rejected: nothing changed
+    assert changes == []
+    await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    assert changes == [1]
+    await caj.pieza_imagen(5, quitar=True)
+    assert changes == [1, 1]
+    fake.fail_on = {"clear_part_image"}
+    await caj.pieza_imagen(5, quitar=True)  # failed: nothing changed
+    assert changes == [1, 1]
+
+
+async def test_photo_service_inventree_down():
+    import base64
+
+    fake, caj = photo_cajonera()
+    fake.fail = True
+    r = await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    assert r == {"frase": "No puedo consultar el inventario ahora mismo.", "hecho": False}
+
+
+async def test_photo_saved_but_unreadable_still_counts_and_fires_on_change():
+    import base64
+
+    changes = []
+    fake, caj = photo_cajonera(on_change=lambda: changes.append(1))
+    fake.fail_on = {"get_part"}  # the write went through; only reading the new token back fails
+    r = await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
+    assert r == {"frase": "Foto guardada.", "hecho": True}
+    assert changes == [1]

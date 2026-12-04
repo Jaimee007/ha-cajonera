@@ -151,3 +151,24 @@ export function panelModel(panel) {
     showWhere: false,
   };
 }
+
+export function photoPlan(form) {
+  // Create flow: what to do with the photo chosen on the form once the part exists. `form` is
+  // { file, url }: a picked (already resized) file wins over a link, and a blank link means no photo.
+  // The link itself is checked by the caller with isHttpUrl.
+  const file = form?.file;
+  if (file) return { kind: "file", file };
+  const url = String(form?.url ?? "").trim();
+  return url ? { kind: "url", url } : { kind: "none" };
+}
+
+export function isHttpUrl(text) {
+  // Only an http or https URL with a host may be sent as a photo link: not ftp:, javascript:, data: or a bare name.
+  let u;
+  try {
+    u = new URL(String(text ?? "").trim());
+  } catch {
+    return false;
+  }
+  return (u.protocol === "http:" || u.protocol === "https:") && u.hostname !== "";
+}

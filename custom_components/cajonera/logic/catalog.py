@@ -14,6 +14,7 @@ import asyncio
 import re
 from collections import Counter
 
+from .images import version_token
 from .inventree import InvenTreeError
 from .models import Drawer, Location, Part, StockItem
 from .phrases import fmt_qty
@@ -83,6 +84,7 @@ async def suggest(api, text: str, locations: dict[int, Location]) -> list[dict]:
                 "cajones": names,
                 "direcciones": addresses,
                 "bajo": part.is_low,
+                "imagen": version_token(part),
             }
         )
     return rows
@@ -111,6 +113,7 @@ async def part_sheet(api, part_pk: int, locations: dict[int, Location]) -> dict:
         "bajo": part.is_low,
         "cajones": drawers,
         "fuera": outside,
+        "imagen": version_token(part),
     }
 
 

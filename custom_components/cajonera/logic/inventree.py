@@ -11,10 +11,12 @@ docs; if an installed version differs, adapt the mapping here only.
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import aiohttp
 
+from .images import MAX_VIEW
 from .models import Category, Location, Part, StockItem
 from .naming import ROOT_LOCATION
 
@@ -27,7 +29,17 @@ def _metadata_path(location_pk: int) -> str:
 
 
 class InvenTreeError(Exception):
-    """InvenTree could not be reached or answered with an error."""
+    """InvenTree could not be reached or answered with an error.
+
+    `status` is the HTTP status when InvenTree answered one (404 for an unknown part), None when it was not reached."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class MediaTooLarge(InvenTreeError):
+    """A media file is bigger than the caller's limit; it was not read past that limit."""
 
 
 def _results(data: Any) -> list[dict]:
@@ -52,6 +64,9 @@ def _mapped(fn):
 @_mapped
 def _part(d: dict) -> Part:
     total = d.get("total_in_stock", d.get("in_stock", 0))
+    # Without a photo InvenTree reports image=null but a placeholder thumbnail: only trust the thumbnail
+    # when the part really has an image.
+    image = d.get("image") or ""
     return Part(
         pk=d["pk"],
         name=d["name"],
@@ -61,6 +76,8 @@ def _part(d: dict) -> Part:
         category_pk=d.get("category"),
         description=d.get("description") or "",
         keywords=d.get("keywords") or "",
+        image=image,
+        thumbnail=(d.get("thumbnail") or "") if image else "",
     )
 
 
@@ -82,7 +99,31 @@ def _category(d: dict) -> Category:
     return Category(pk=d["pk"], name=d["name"], path=d.get("pathstring") or d["name"])
 
 
+MEDIA_PREFIX = "/media/part_images/"
+# Plain file names only. Anything that yarl would decode or normalize (%2e%2e, backslash, ?, #, ;, "//")
+# could turn the path into another InvenTree address fetched with the token attached.
+_MEDIA_PATH = re.compile(r"/media/part_images/[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*")
+
+
+def _media_path_ok(path: str) -> bool:
+    """True only for a plain file path under /media/part_images/ (no dot segments, no encoding tricks)."""
+    if not _MEDIA_PATH.fullmatch(path) or ".." in path:
+        return False
+    return all(segment != "." for segment in path.split("/"))
+
+
+_MEDIA_TIMEOUT = aiohttp.ClientTimeout(total=10)
+_UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=20)
+
 _PART_UPDATE_FIELDS = frozenset({"name", "description", "category", "keywords", "IPN", "minimum_stock"})
+
+
+def _failure_detail(err: BaseException) -> str:
+    """Text for an InvenTreeError that is safe to log. Never `repr(err)`: aiohttp's ClientResponseError and
+    TooManyRedirects print the request headers, and those carry the InvenTree token."""
+    if isinstance(err, aiohttp.ClientResponseError):
+        return f"HTTP {err.status}"
+    return type(err).__name__
 
 
 class InvenTreeClient:
@@ -103,13 +144,47 @@ class InvenTreeClient:
                 timeout=self._timeout,
             ) as resp:
                 if resp.status >= 400:
-                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}")
+                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}", status=resp.status)
                 if resp.status == 204:
                     return None
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             # ValueError: a 200 with a non-JSON body (login page, proxy error page).
-            raise InvenTreeError(f"{method} {path}: {err!r}") from err
+            raise InvenTreeError(f"{method} {path}: {_failure_detail(err)}") from err
+
+    async def _request_raw(self, path: str, timeout: aiohttp.ClientTimeout, limit: int) -> tuple[bytes, str]:
+        """GET a non-JSON file: (bytes, content type). The body is read in chunks and aborted above `limit`."""
+        try:
+            # No redirects: a media file is served in place, and following one could leave InvenTree.
+            async with self._session.get(
+                self._base + path, headers=self._headers, timeout=timeout, allow_redirects=False
+            ) as resp:
+                if resp.status != 200:
+                    raise InvenTreeError(f"GET {path}: HTTP {resp.status}", status=resp.status)
+                if resp.content_length is not None and resp.content_length > limit:
+                    raise MediaTooLarge(f"GET {path}: file larger than {limit} bytes")
+                chunks: list[bytes] = []
+                size = 0
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise MediaTooLarge(f"GET {path}: file larger than {limit} bytes")
+                    chunks.append(chunk)
+                return b"".join(chunks), resp.content_type
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise InvenTreeError(f"GET {path}: {_failure_detail(err)}") from err
+
+    async def _request_multipart(
+        self, method: str, path: str, form: aiohttp.FormData, timeout: aiohttp.ClientTimeout
+    ) -> None:
+        try:
+            async with self._session.request(
+                method, self._base + path, data=form, headers=self._headers, timeout=timeout
+            ) as resp:
+                if resp.status >= 400:
+                    raise InvenTreeError(f"{method} {path}: HTTP {resp.status}", status=resp.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise InvenTreeError(f"{method} {path}: {_failure_detail(err)}") from err
 
     # Parts
 
@@ -159,6 +234,25 @@ class InvenTreeClient:
         if unknown:
             raise ValueError(f"cannot update part fields: {sorted(unknown)}")
         await self._request("PATCH", f"/api/part/{pk}/", json=fields)
+
+    async def fetch_media(self, path: str) -> tuple[bytes, str]:
+        """Download a part photo from InvenTree's media area (it answers 401 without the token).
+
+        Only /media/part_images/ is allowed and ".." is refused before any request goes out, so a
+        crafted path cannot make the integration fetch other files with the token attached."""
+        if not _media_path_ok(path):
+            raise InvenTreeError(f"refusing to fetch media path {path!r}")
+        return await self._request_raw(path, _MEDIA_TIMEOUT, MAX_VIEW)
+
+    async def set_part_image(self, pk: int, data: bytes, filename: str, content_type: str) -> None:
+        form = aiohttp.FormData()
+        form.add_field("image", data, filename=filename, content_type=content_type)
+        await self._request_multipart("PATCH", f"/api/part/{pk}/", form, _UPLOAD_TIMEOUT)
+
+    async def clear_part_image(self, pk: int) -> None:
+        # Verified live on InvenTree 1.7.3 (API 570) with a throwaway part: PATCH {"image": null} removes the photo
+        # (the part then reads image=null and the placeholder thumbnail). No multipart request is needed.
+        await self._request("PATCH", f"/api/part/{pk}/", json={"image": None})
 
     # Categories
 

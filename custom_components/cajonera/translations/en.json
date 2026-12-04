@@ -306,6 +306,28 @@
         }
       }
     },
+    "pieza_imagen": {
+      "name": "Part photo",
+      "description": "Sets a part's photo from an uploaded picture or a link, or removes it. Give exactly one of the three.",
+      "fields": {
+        "pieza_pk": {
+          "name": "Part",
+          "description": "InvenTree part id."
+        },
+        "imagen_base64": {
+          "name": "Picture",
+          "description": "The picture as base64 text (JPEG, PNG, WebP or GIF), up to 3,000,000 characters (about 2.2 MB of picture; the card shrinks pictures far below that)."
+        },
+        "url": {
+          "name": "Link",
+          "description": "An http or https address of a picture on the internet (not on the home network), up to 2048 characters. Home Assistant downloads it; the picture can be up to 5 MB."
+        },
+        "quitar": {
+          "name": "Remove",
+          "description": "Removes the part's photo."
+        }
+      }
+    },
     "voz": {
       "name": "Voice order",
       "description": "A spoken order (search, add, withdraw or count) with the same rules as the card. Answers with a sentence and, when something is missing, a question.",
