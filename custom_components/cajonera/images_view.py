@@ -9,6 +9,7 @@ made in `logic/mediacache.py`, which is tested without Home Assistant; this modu
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from aiohttp import web
 
@@ -35,12 +36,16 @@ class CajoneraImageView(HomeAssistantView):
     name = "api:cajonera:imagen"
     requires_auth = True
 
-    def __init__(self, photos: PartPhotos) -> None:
-        self._photos = photos
+    def __init__(self, get_photos: Callable[[], PartPhotos | None]) -> None:
+        # The view is registered once but the entry can be reloaded, so the photos are asked for on every request.
+        self._get_photos = get_photos
 
     async def get(self, request: web.Request, pieza_pk: str, tamano: str) -> web.Response:
         global _warned_unreachable
-        answer = await self._photos.get(pieza_pk, tamano, request.query.get("v"))
+        photos = self._get_photos()
+        if photos is None:  # the integration is not loaded (yet): nothing to show, and no detail to leak
+            return web.Response(status=404)
+        answer = await photos.get(pieza_pk, tamano, request.query.get("v"))
         if answer.outcome == "media_unreachable" and not _warned_unreachable:
             _warned_unreachable = True
             _LOGGER.warning(_UNREACHABLE_WARNING)

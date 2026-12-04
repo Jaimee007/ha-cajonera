@@ -382,3 +382,11 @@ async def test_text_search_with_a_resistor_said_in_words():
     fake = inv([part(6, "Resistencia 4k7", 60), part(7, "Resistencia 10k", 100)], [item(30, 6, 5, 11), item(31, 7, 5, 11)])
     r = await plan(fake, texto="resistencia cuatro k siete", cantidad=1)
     assert isinstance(r, Listo) and r.part.pk == 6
+
+
+async def test_buscar_caps_lit_drawers_at_the_configured_max_lit():
+    locs = {100 + i: Location(100 + i, f"A{i + 1}", i) for i in range(5)}
+    fake = FakeInventory([part(5, "Resistencia", 5)], [item(200 + i, 5, 1, 100 + i) for i in range(5)], list(locs.values()))
+    r = await voz_buscar(fake, locs, None, NOW, pieza_pk=5, max_lit=3)
+    assert len(r.iluminar) == 3
+    assert r.frase.endswith("enciendo los 3 primeros.")

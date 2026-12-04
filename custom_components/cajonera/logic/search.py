@@ -114,7 +114,7 @@ def group_hits(hits: list[Hit]) -> list[Hit]:
     return out
 
 
-async def search(api, text: str, locations: dict[int, Location]) -> SearchResult:
+async def search(api, text: str, locations: dict[int, Location], max_lit: int = MAX_LIT) -> SearchResult:
     """Find `text` in InvenTree and say which drawers hold it.
 
     `locations` maps location pk -> Location and holds only the children of
@@ -127,11 +127,15 @@ async def search(api, text: str, locations: dict[int, Location]) -> SearchResult
         parts = await api.search_parts(text)
     except InvenTreeError:
         return SearchResult(DOWN_PHRASE)
-    return await search_parts_result(api, parts, locations)
+    return await search_parts_result(api, parts, locations, max_lit=max_lit)
 
 
 async def search_parts_result(
-    api, parts: list[Part], locations: dict[int, Location], outside: dict[int, str] | None = None
+    api,
+    parts: list[Part],
+    locations: dict[int, Location],
+    outside: dict[int, str] | None = None,
+    max_lit: int = MAX_LIT,
 ) -> SearchResult:
     """Say where the given parts are. `outside` maps InvenTree location pk -> name for stock that is not in a
     cabinet drawer: when no part has stock in a drawer, the answer names those places instead."""
@@ -171,10 +175,10 @@ async def search_parts_result(
     else:
         phrase = _by_drawer_phrase(by_part)
 
-    if len(lit) > MAX_LIT:
-        phrase += f" Hay {len(lit)} cajones; enciendo los {MAX_LIT} primeros."
+    if len(lit) > max_lit:
+        phrase += f" Hay {len(lit)} cajones; enciendo los {max_lit} primeros."
 
-    return SearchResult(phrase, all_hits, lit[:MAX_LIT], [part.pk for part, _ in by_part])
+    return SearchResult(phrase, all_hits, lit[:max_lit], [part.pk for part, _ in by_part])
 
 
 async def drawer_contents(api, location: Location) -> list[Hit]:

@@ -1,4 +1,108 @@
 {
+  "title": "Cajonera",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Conectar con InvenTree",
+        "description": "La dirección de tu InvenTree y el token de API del usuario de Home Assistant.",
+        "data": {
+          "inventree_url": "Dirección de InvenTree",
+          "inventree_token": "Token de API"
+        }
+      },
+      "reconfigure": {
+        "title": "Conexión con InvenTree",
+        "description": "Cambia la dirección o el token.",
+        "data": {
+          "inventree_url": "Dirección de InvenTree",
+          "inventree_token": "Token de API"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No se pudo llegar a InvenTree en esa dirección.",
+      "invalid_auth": "InvenTree rechazó el token.",
+      "invalid_url": "Esa no es una dirección válida (usa http:// o https://)."
+    },
+    "abort": {
+      "already_configured": "Cajonera ya está configurada.",
+      "reconfigure_successful": "La conexión se ha actualizado."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cajonera",
+        "description": "¿Qué quieres cambiar?",
+        "menu_options": {
+          "lights": "Luces de cada acción",
+          "timings": "Tiempos y límites",
+          "drawers": "Cajones simulados"
+        }
+      },
+      "lights": {
+        "title": "Luces",
+        "description": "Elige el patrón que muestra el cajón en cada acción. El rojo, el blanco (cajón abierto) y el apagado no se pueden cambiar.",
+        "data": {
+          "buscado": "Buscado",
+          "buscado_bajo": "Buscado, existencias bajas",
+          "encontrado": "Encontrado (cajón abierto)",
+          "confirmar_ok": "Confirmación",
+          "confirmar_bajo": "Confirmación, existencias bajas",
+          "identificar": "Identificar",
+          "guardar": "Guardar aquí",
+          "seleccionado": "Seleccionado en la tarjeta"
+        }
+      },
+      "timings": {
+        "title": "Tiempos y límites",
+        "description": "Cuánto dura cada luz y cuántos cajones se pueden encender a la vez.",
+        "data": {
+          "search_seconds": "Duración de la búsqueda (s)",
+          "found_seconds": "Duración de encontrado (s)",
+          "flash_seconds": "Duración de la confirmación (s)",
+          "identify_seconds": "Duración de identificar (s)",
+          "select_seconds": "Duración de la selección (s)",
+          "store_seconds": "Duración de guardar aquí (s)",
+          "max_lit": "Máximo de cajones encendidos a la vez"
+        }
+      },
+      "drawers": {
+        "title": "Cajones simulados",
+        "description": "Una lista de cajones, como en el YAML antiguo. Quítala cuando exista el controlador real.",
+        "data": {
+          "simulated_drawers": "Cajones simulados"
+        }
+      }
+    },
+    "error": {
+      "invalid_drawers": "La lista no es válida: cada cajón necesita una dirección distinta entre 0 y 31.",
+      "unknown_pattern": "Ese patrón no existe.",
+      "out_of_range": "Ese valor está fuera de rango."
+    }
+  },
+  "selector": {
+    "pattern": {
+      "options": {
+        "blue_blink": "Azul parpadeando",
+        "blue_orange_alternate": "Azul y naranja alternando",
+        "green_solid": "Verde fijo",
+        "orange_solid": "Naranja fijo",
+        "magenta_solid": "Magenta fijo",
+        "magenta_breathe": "Magenta respirando",
+        "magenta_flash": "Magenta con destello rápido",
+        "cyan_glow": "Cian con brillo fijo",
+        "green_flash": "Verde con destello rápido",
+        "orange_flash": "Naranja con destello rápido"
+      }
+    }
+  },
+  "issues": {
+    "yaml_deprecated": {
+      "title": "Cajonera: borra la configuración YAML",
+      "description": "Cajonera estaba configurada en configuration.yaml. Se ha copiado a una entrada de la integración y el YAML ya se ignora: borra el bloque `cajonera:` (y el token de secrets.yaml si nada más lo usa) y reinicia. Configúrala en Ajustes > Dispositivos y servicios > Cajonera."
+    }
+  },
   "services": {
     "inventario_buscar": {
       "name": "Buscar en el inventario",
@@ -106,7 +210,7 @@
         },
         "bajos": {
           "name": "Bajos",
-          "description": "Direcciones de los cajones con existencias bajas, que se encienden en naranja."
+          "description": "Direcciones de los cajones con existencias bajas, que se encienden con el patrón de búsqueda con existencias bajas."
         }
       }
     },
@@ -208,7 +312,7 @@
     },
     "guardar_aqui": {
       "name": "Guardar aquí",
-      "description": "Enciende en magenta el cajón donde se va a guardar una pieza.",
+      "description": "Enciende, con el patrón configurado para guardar aquí, el cajón donde se va a guardar una pieza.",
       "fields": {
         "direccion": {
           "name": "Dirección",
@@ -218,11 +322,11 @@
     },
     "guardar_apagar": {
       "name": "Apagar guardar aquí",
-      "description": "Apaga la luz magenta de guardar una pieza. No toca una búsqueda en curso."
+      "description": "Apaga la luz de guardar una pieza. No toca una búsqueda en curso."
     },
     "seleccionar": {
       "name": "Seleccionar cajón",
-      "description": "Enciende en cian solo el cajón tocado en el panel durante 30 s y apaga las demás luces de órdenes.",
+      "description": "Enciende solo el cajón tocado en el panel, con el patrón y el tiempo configurados para la selección, y apaga las demás luces de órdenes.",
       "fields": {
         "direccion": {
           "name": "Dirección",
@@ -232,7 +336,7 @@
     },
     "seleccion_apagar": {
       "name": "Apagar selección",
-      "description": "Apaga la luz cian del cajón seleccionado. No toca una búsqueda ni un guardar aquí en curso."
+      "description": "Apaga la luz del cajón seleccionado. No toca una búsqueda ni un guardar aquí en curso."
     },
     "pieza_crear": {
       "name": "Crear pieza",

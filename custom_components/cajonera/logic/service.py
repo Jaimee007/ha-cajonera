@@ -190,7 +190,7 @@ class Cajonera:
     async def _buscar(self, texto: str) -> dict:
         if not await self._ready():
             return {"frase": DOWN_PHRASE, "resultados": []}
-        result = await search(self.api, texto, self.locations)
+        result = await search(self.api, texto, self.locations, max_lit=self.simulator.settings.max_lit)
         if result.phrase != DOWN_PHRASE:
             self._refresh_low_after_read()
         if result.phrase != DOWN_PHRASE:
@@ -319,7 +319,7 @@ class Cajonera:
         is not touched: nothing was taken or chosen yet.
         """
         real = {d.address for d in self.simulator.drawers()}
-        addresses = [a for a in dict.fromkeys(direcciones) if a in real][:MAX_LIT]
+        addresses = [a for a in dict.fromkeys(direcciones) if a in real][: self.simulator.settings.max_lit]
         self.simulator.search(addresses, set(bajos) & set(addresses))
 
     async def pieza(self, pieza_pk: int) -> dict:
@@ -338,7 +338,8 @@ class Cajonera:
             location_pk = next((pk for pk, loc in self.locations.items() if loc.address == addresses[0]), None)
         self.context = Context(pieza_pk, location_pk, self.now())
         # A part in no drawer must not leave the previous part's lights on.
-        self.simulator.search(addresses, set(addresses) if sheet["bajo"] else set())
+        lit = addresses[: self.simulator.settings.max_lit]
+        self.simulator.search(lit, set(lit) if sheet["bajo"] else set())
         return sheet
 
     async def anadir(self, pieza_pk: int, direccion: int, cantidad: float | None) -> dict:
@@ -488,6 +489,7 @@ class Cajonera:
         result: VoiceResult = await voice_order(
             self.api, self.locations, self.context, self.now(), accion=accion, pieza_pk=pieza_pk,
             pieza_pks=pieza_pks, texto=texto, cantidad=cantidad, cajon=cajon, uno=uno,
+            max_lit=self.simulator.settings.max_lit,
         )
         if result.iluminar:
             self.simulator.search(result.iluminar, set(result.bajos) & set(result.iluminar))

@@ -857,3 +857,24 @@ async def test_photo_saved_but_unreadable_still_counts_and_fires_on_change():
     r = await caj.pieza_imagen(5, imagen_base64=base64.b64encode(PNG).decode())
     assert r == {"frase": "Foto guardada.", "hecho": True}
     assert changes == [1]
+
+
+async def test_configured_max_lit_caps_every_way_of_lighting_drawers():
+    from logic.settings import Settings
+    drawers = [Drawer(a, a, 0) for a in range(6)]
+    sim = DrawerSimulator(drawers, settings=Settings.from_options({"max_lit": 2}))
+    caj = Cajonera(stocked(), sim, deadline=0.3, now=lambda: NOW)
+    await caj.sync()
+    caj.iluminar_busqueda([0, 1, 2, 3], [])
+    assert sorted(a for a, m in _modes(caj).items() if m == "buscado") == [0, 1]
+
+
+async def test_pieza_lights_at_most_the_configured_max_lit_drawers():
+    from logic.settings import Settings
+    drawers = [Drawer(a, a, 0) for a in range(5)]
+    fake = FakeInventory([Part(5, "Resistencia", 0, 5)], [StockItem(100 + a, 5, "Resistencia", 1.0, 1001 + a) for a in range(5)], [])
+    sim = DrawerSimulator(drawers, settings=Settings.from_options({"max_lit": 2}))
+    caj = Cajonera(fake, sim, deadline=0.3, now=lambda: NOW)
+    sheet = await caj.pieza(5)
+    assert len(sheet["cajones"]) == 5  # the sheet still lists every drawer
+    assert sorted(a for a, m in _modes(caj).items() if m == "buscado") == [0, 1]

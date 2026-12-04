@@ -3,6 +3,7 @@
 Until the firmware exists, this object owns what the controller will own: the
 LED state of every drawer and the 30 s search timer (spec section 7.5). It
 follows the priority of spec section 7.3: an open drawer beats any order.
+What each mode looks like, and how long each order lasts, comes from `Settings`.
 """
 
 from __future__ import annotations
@@ -13,20 +14,7 @@ from dataclasses import dataclass
 
 from .models import Drawer
 from .naming import drawer_name
-
-COLORS = {
-    "reposo": (0, 0, 0),
-    "buscado": (0, 0, 255),
-    "buscado_bajo": (255, 120, 0),  # the panel shows it alternating with blue
-    "encontrado": (0, 255, 0),
-    "confirmar_ok": (0, 255, 0),
-    "confirmar_bajo": (255, 120, 0),
-    "abierto": (255, 255, 255),
-    "identificar": (255, 0, 255),
-    "guardar": (255, 0, 255),  # "store it here": the drawer to put something into
-    "seleccionado": (0, 200, 255),  # the drawer tapped on the card: cyan, apart from blue/magenta/orange
-}
-
+from .settings import Settings
 
 @dataclass(frozen=True)
 class DrawerState:
@@ -35,6 +23,8 @@ class DrawerState:
     mode: str
     rgb: tuple[int, int, int]
     open: bool
+    effect: str = "solid"
+    rgb2: tuple[int, int, int] | None = None
 
 
 class _Slot:
@@ -58,25 +48,33 @@ class DrawerSimulator:
     def __init__(
         self,
         drawers: list[Drawer],
-        search_seconds: float = 30,
-        found_seconds: float = 2,
-        flash_seconds: float = 1,
-        identify_seconds: float = 3,
-        select_seconds: float = 30,
+        search_seconds: float | None = None,
+        found_seconds: float | None = None,
+        flash_seconds: float | None = None,
+        identify_seconds: float | None = None,
+        select_seconds: float | None = None,
+        settings: Settings | None = None,
     ):
+        """An explicit `*_seconds` wins over `settings`, which wins over the defaults (tests use short ones)."""
+        self._settings = settings or Settings.default()
         self._drawers = list(drawers)
         self._slots = {d.address: _Slot(d) for d in drawers}
-        self._search_seconds = search_seconds
-        self._found_seconds = found_seconds
-        self._flash_seconds = flash_seconds
-        self._identify_seconds = identify_seconds
-        self._select_seconds = select_seconds
+        s = self._settings
+        self._search_seconds = s.search_seconds if search_seconds is None else search_seconds
+        self._found_seconds = s.found_seconds if found_seconds is None else found_seconds
+        self._flash_seconds = s.flash_seconds if flash_seconds is None else flash_seconds
+        self._identify_seconds = s.identify_seconds if identify_seconds is None else identify_seconds
+        self._select_seconds = s.select_seconds if select_seconds is None else select_seconds
         self._search_timer: asyncio.TimerHandle | None = None
         self._store_timer: asyncio.TimerHandle | None = None
         self._select_timer: asyncio.TimerHandle | None = None
         self._listeners: list[Callable[[], None]] = []
 
     # Reading
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings
 
     def drawers(self) -> list[Drawer]:
         return list(self._drawers)
@@ -86,7 +84,8 @@ class DrawerSimulator:
         for d in self._drawers:
             slot = self._slots[d.address]
             name = drawer_name(d.x, d.y) if d.x is not None and d.y is not None else None
-            out.append(DrawerState(d, name, slot.mode, COLORS[slot.mode], slot.open))
+            pattern = self._settings.pattern_for(slot.mode)
+            out.append(DrawerState(d, name, slot.mode, pattern.rgb, slot.open, pattern.effect, pattern.rgb2))
         return out
 
     def add_listener(self, cb: Callable[[], None]) -> None:
@@ -108,7 +107,7 @@ class DrawerSimulator:
             self._search_timer = asyncio.get_running_loop().call_later(self._search_seconds, self._end_search)
         self._notify()
 
-    def store_here(self, address: int, seconds: float = 30) -> None:
+    def store_here(self, address: int, seconds: float | None = None) -> None:
         """Light one drawer to say "put it here", replacing any search, selection or earlier store-here."""
         self._cancel_search_timer()
         self._cancel_store_timer()
@@ -117,6 +116,7 @@ class DrawerSimulator:
         for a, slot in self._slots.items():
             slot.base = "guardar" if a == address else "reposo"
         if known:
+            seconds = self._settings.store_seconds if seconds is None else seconds
             self._store_timer = asyncio.get_running_loop().call_later(seconds, self._end_store)
         self._notify()
 
@@ -170,6 +170,14 @@ class DrawerSimulator:
         elif is_open:
             self._clear_overlay(slot)
         self._notify()
+
+    def close(self) -> None:
+        """Cancel every timer, without notifying: used when the integration is unloaded or reloaded."""
+        self._cancel_search_timer()
+        self._cancel_store_timer()
+        self._cancel_select_timer()
+        for slot in self._slots.values():
+            self._clear_overlay(slot)
 
     # Internals
 

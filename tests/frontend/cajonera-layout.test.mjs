@@ -8,11 +8,13 @@ import {
   fmtQty,
   gridCells,
   isHttpUrl,
+  lampSpec,
   litFromRows,
   minChars,
   panelModel,
   photoPlan,
   parseQty,
+  resolveCardConfig,
   rowLabel,
   suggestionRows,
 } from "../../custom_components/cajonera/frontend/cajonera-layout.js";
@@ -319,4 +321,69 @@ test("isHttpUrl: not a URL at all, or no host", () => {
   assert.equal(isHttpUrl("foto.jpg"), false);
   assert.equal(isHttpUrl("http://"), false);
   assert.equal(isHttpUrl(null), false);
+});
+
+test("gridCells carries the effect and second colour, defaulting to a solid lamp", () => {
+  const g = gridCells([
+    d(0, "A1", 0, 0, { efecto: "alternate", rgb: [0, 0, 255], rgb2: [255, 120, 0] }),
+    d(9, "B1", 0, 1),
+  ]);
+  const a1 = g.cells.find((c) => c.nombre === "A1");
+  assert.equal(a1.efecto, "alternate");
+  assert.deepEqual(a1.rgb2, [255, 120, 0]);
+  const b1 = g.cells.find((c) => c.nombre === "B1");
+  assert.equal(b1.efecto, "solid");
+  assert.equal(b1.rgb2, null);
+});
+
+test("lampSpec draws each known effect from its colours", () => {
+  for (const efecto of ["solid", "glow", "blink", "flash", "breathe"]) {
+    const spec = lampSpec({ efecto, rgb: [0, 200, 255], rgb2: null });
+    assert.equal(spec.cls, `fx-${efecto}`);
+    assert.match(spec.style, /--c1: rgb\(0,200,255\)/);
+    assert.match(spec.style, /background: var\(--c1\)/);
+    assert.doesNotMatch(spec.style, /--c2/);
+  }
+  const alt = lampSpec({ efecto: "alternate", rgb: [0, 0, 255], rgb2: [255, 120, 0] });
+  assert.equal(alt.cls, "fx-alternate");
+  assert.match(alt.style, /--c1: rgb\(0,0,255\)/);
+  assert.match(alt.style, /--c2: rgb\(255,120,0\)/);
+});
+
+test("lampSpec never throws on an old or odd sensor state", () => {
+  assert.equal(lampSpec({ rgb: [0, 255, 0] }).cls, "fx-solid");
+  assert.equal(lampSpec({ efecto: "sparkle", rgb: [0, 255, 0] }).cls, "fx-solid");
+  assert.equal(lampSpec({ efecto: "alternate", rgb: [0, 0, 255], rgb2: null }).cls, "fx-solid"); // no second colour
+  assert.equal(lampSpec({ efecto: "blink", rgb: [0, 0, 0] }), null);
+  assert.equal(lampSpec({ efecto: "blink" }), null);
+  assert.equal(lampSpec({ efecto: "blink", rgb: "red" }), null);
+});
+
+test("lampSpec keeps colours numeric so a bad value cannot reach the style", () => {
+  const spec = lampSpec({ efecto: "solid", rgb: ["0);x:(", 1, 2] });
+  assert.doesNotMatch(spec?.style ?? "", /x:/);
+});
+
+test("resolveCardConfig defaults match the card as it was before it had options", () => {
+  assert.deepEqual(resolveCardConfig({}), { title: "Cajonera", debounceMs });
+  assert.deepEqual(resolveCardConfig(undefined), { title: "Cajonera", debounceMs });
+  assert.deepEqual(resolveCardConfig(null), { title: "Cajonera", debounceMs });
+  assert.equal(debounceMs, 300);
+});
+
+test("resolveCardConfig takes a title and a debounce in range", () => {
+  assert.deepEqual(resolveCardConfig({ title: "Taller", debounce_ms: 500 }), { title: "Taller", debounceMs: 500 });
+  assert.equal(resolveCardConfig({ debounce_ms: 0 }).debounceMs, 0);
+  assert.equal(resolveCardConfig({ debounce_ms: 2000 }).debounceMs, 2000);
+});
+
+test("resolveCardConfig falls back on a debounce that is out of range or not a number", () => {
+  for (const bad of [-1, 2001, 5000, "x", NaN, Infinity, null, "300"]) {
+    assert.equal(resolveCardConfig({ debounce_ms: bad }).debounceMs, 300, String(bad));
+  }
+});
+
+test("resolveCardConfig keeps an empty title as the default name", () => {
+  assert.equal(resolveCardConfig({ title: "" }).title, "");
+  assert.equal(resolveCardConfig({ title: 5 }).title, "Cajonera");
 });

@@ -26,6 +26,24 @@ export function fmtQty(q) {
   return n.toLocaleString("es-ES", { maximumFractionDigits: 3, useGrouping: false });
 }
 
+const EFFECTS = new Set(["solid", "glow", "blink", "flash", "alternate", "breathe"]);
+
+const rgbCss = (rgb) =>
+  Array.isArray(rgb) && rgb.length === 3 ? `rgb(${rgb.map((v) => Math.max(0, Math.min(255, Math.round(Number(v)) || 0))).join(",")})` : null;
+
+// How a drawer's lamp is drawn from what the map sensor says: a class for the animation and the colours as CSS
+// variables. An old or odd state (no `efecto`, a made-up effect, `alternate` without a second colour) is drawn solid.
+export function lampSpec(cell) {
+  const c1 = rgbCss(cell?.rgb);
+  const dark = !Array.isArray(cell?.rgb) || cell.rgb.length !== 3 || cell.rgb.every((v) => !(Number(v) > 0));
+  if (!c1 || dark) return null;
+  let effect = EFFECTS.has(cell.efecto) ? cell.efecto : "solid";
+  const c2 = rgbCss(cell.rgb2);
+  if (effect === "alternate" && !c2) effect = "solid";
+  const vars = effect === "alternate" ? `--c1: ${c1}; --c2: ${c2}; ` : `--c1: ${c1}; `;
+  return { cls: `fx-${effect}`, style: `${vars}background: var(--c1)` };
+}
+
 const placed = (c) => Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0;
 
 export function gridCells(cajones) {
@@ -43,6 +61,8 @@ export function gridCells(cajones) {
     colSpan: span(c, "ancho"),
     rowSpan: span(c, "alto"),
     rgb: c.rgb || [0, 0, 0],
+    rgb2: c.rgb2 || null,
+    efecto: c.efecto || "solid",
     modo: c.modo || "reposo",
     bajo: Boolean(c.bajo),
     error: c.error || null,
@@ -52,6 +72,16 @@ export function gridCells(cajones) {
 }
 
 export const debounceMs = 300;
+export const DEBOUNCE_RANGE = [0, 2000];
+
+// The card's own settings (the rest is configured in the integration's options). Anything invalid falls back to
+// the value the card always had, so an old dashboard config keeps working.
+export function resolveCardConfig(config) {
+  const title = typeof config?.title === "string" ? config.title : "Cajonera";
+  const ms = config?.debounce_ms;
+  const ok = typeof ms === "number" && Number.isFinite(ms) && ms >= DEBOUNCE_RANGE[0] && ms <= DEBOUNCE_RANGE[1];
+  return { title, debounceMs: ok ? ms : debounceMs };
+}
 export const minChars = 2;
 
 // Digits with at most one separator, at least one digit overall.

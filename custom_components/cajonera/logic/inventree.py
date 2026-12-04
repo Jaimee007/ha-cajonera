@@ -126,6 +126,11 @@ def _failure_detail(err: BaseException) -> str:
     return type(err).__name__
 
 
+def connection_problem(err: InvenTreeError) -> str:
+    """The config flow's error key for a failed connection check: a rejected token or anything else."""
+    return "invalid_auth" if err.status in (401, 403) else "cannot_connect"
+
+
 class InvenTreeClient:
     def __init__(self, session: aiohttp.ClientSession, base_url: str, token: str, timeout: float = 3.0):
         self._session = session
@@ -185,6 +190,13 @@ class InvenTreeClient:
                     raise InvenTreeError(f"{method} {path}: HTTP {resp.status}", status=resp.status)
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise InvenTreeError(f"{method} {path}: {_failure_detail(err)}") from err
+
+    async def check_connection(self) -> None:
+        """Raise InvenTreeError unless the server answers and accepts the token (the config flow's check).
+
+        `status` is 401/403 for a rejected token and None when the server could not be reached.
+        """
+        await self._request("GET", "/api/part/", params={"limit": 1})
 
     # Parts
 

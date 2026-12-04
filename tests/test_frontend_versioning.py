@@ -20,7 +20,7 @@ def _text(path: Path) -> str:
 
 
 def test_entry_and_views_have_no_static_relative_imports():
-    for name in ("cajonera-card.js", "cajonera-views.js", "cajonera-images.js"):
+    for name in ("cajonera-card.js", "cajonera-views.js", "cajonera-images.js", "cajonera-editor.js"):
         assert not STATIC_RELATIVE_IMPORT.search(_text(FRONTEND / name)), name
 
 
@@ -34,8 +34,14 @@ def test_modules_import_their_siblings_with_the_entry_version():
     assert "await import(`./cajonera-images.js${V}`)" in card
 
 
+def test_card_imports_the_editor_with_the_entry_version():
+    card = _text(FRONTEND / "cajonera-card.js")
+    assert "await import(`./cajonera-editor.js${V}`)" in card
+    assert "getConfigElement" in card and "getStubConfig" in card
+
+
 def test_layout_and_images_stay_leaf_modules():
-    for name in ("cajonera-layout.js", "cajonera-images.js"):
+    for name in ("cajonera-layout.js", "cajonera-images.js", "cajonera-editor.js"):
         assert "import " not in re.sub(r"//.*", "", _text(FRONTEND / name)).replace("import.meta", ""), name
 
 
