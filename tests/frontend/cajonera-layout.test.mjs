@@ -14,8 +14,10 @@ import {
   panelModel,
   photoPlan,
   parseQty,
+  effectLevel,
   resolveCardConfig,
   rowLabel,
+  statusText,
   suggestionRows,
 } from "../../custom_components/cajonera/frontend/cajonera-layout.js";
 
@@ -365,14 +367,14 @@ test("lampSpec keeps colours numeric so a bad value cannot reach the style", () 
 });
 
 test("resolveCardConfig defaults match the card as it was before it had options", () => {
-  assert.deepEqual(resolveCardConfig({}), { title: "Cajonera", debounceMs });
-  assert.deepEqual(resolveCardConfig(undefined), { title: "Cajonera", debounceMs });
-  assert.deepEqual(resolveCardConfig(null), { title: "Cajonera", debounceMs });
+  assert.deepEqual(resolveCardConfig({}), { title: "Cajonera", debounceMs, drawerColor: null });
+  assert.deepEqual(resolveCardConfig(undefined), { title: "Cajonera", debounceMs, drawerColor: null });
+  assert.deepEqual(resolveCardConfig(null), { title: "Cajonera", debounceMs, drawerColor: null });
   assert.equal(debounceMs, 300);
 });
 
 test("resolveCardConfig takes a title and a debounce in range", () => {
-  assert.deepEqual(resolveCardConfig({ title: "Taller", debounce_ms: 500 }), { title: "Taller", debounceMs: 500 });
+  assert.deepEqual(resolveCardConfig({ title: "Taller", debounce_ms: 500 }), { title: "Taller", debounceMs: 500, drawerColor: null });
   assert.equal(resolveCardConfig({ debounce_ms: 0 }).debounceMs, 0);
   assert.equal(resolveCardConfig({ debounce_ms: 2000 }).debounceMs, 2000);
 });
@@ -386,4 +388,44 @@ test("resolveCardConfig falls back on a debounce that is out of range or not a n
 test("resolveCardConfig keeps an empty title as the default name", () => {
   assert.equal(resolveCardConfig({ title: "" }).title, "");
   assert.equal(resolveCardConfig({ title: 5 }).title, "Cajonera");
+});
+
+test("resolveCardConfig takes the drawer colour as hex or as the editor's rgb list", () => {
+  assert.equal(resolveCardConfig({ drawer_color: "#2F5fa8" }).drawerColor, "#2F5fa8");
+  assert.equal(resolveCardConfig({ drawer_color: [47, 95, 168] }).drawerColor, "rgb(47,95,168)");
+  for (const bad of ["red", "#fff", [1, 2], [1, 2, "x"], 5, null]) {
+    assert.equal(resolveCardConfig({ drawer_color: bad }).drawerColor, null, String(bad));
+  }
+});
+
+test("effectLevel follows the pattern the integration reports", () => {
+  const blue = [0, 0, 255];
+  const orange = [255, 100, 0];
+  assert.deepEqual(effectLevel({ rgb: [0, 0, 0], efecto: "blink" }, 0), { level: 0, rgb: [0, 0, 0], animated: false });
+  assert.deepEqual(effectLevel({ rgb: blue, efecto: "solid" }, 700), { level: 1, rgb: blue, animated: false });
+  assert.equal(effectLevel({ rgb: blue, efecto: "blink" }, 100).level, 1);
+  assert.ok(effectLevel({ rgb: blue, efecto: "blink" }, 600).level < 0.1);
+  assert.ok(effectLevel({ rgb: blue, efecto: "flash" }, 300).level < 0.1);
+  const alternate = { rgb: blue, rgb2: orange, efecto: "alternate" };
+  assert.deepEqual(effectLevel(alternate, 100).rgb, blue);
+  assert.deepEqual(effectLevel(alternate, 600).rgb, orange);
+  assert.equal(effectLevel({ rgb: blue, efecto: "breathe" }, 1250).level, 1);
+});
+
+test("effectLevel keeps a blinking light steady with reduced motion", () => {
+  assert.deepEqual(effectLevel({ rgb: [0, 0, 255], efecto: "blink" }, 600, true), { level: 1, rgb: [0, 0, 255], animated: false });
+});
+
+test("statusText says what is lit first and then what is open", () => {
+  assert.equal(statusText([]), "No hay cajones todavía");
+  assert.equal(statusText(undefined), "No hay cajones todavía");
+  assert.equal(statusText([d(0, "A1", 0, 0)]), "Todo cerrado");
+  assert.equal(statusText([d(0, "A1", 0, 0, { abierto: true })]), "A1 abierto");
+  const both = [d(2, "A10", 2, 0, { abierto: true }), d(0, "A2", 0, 0, { abierto: true })];
+  assert.equal(statusText(both), "Abiertos A2 y A10");
+  assert.equal(statusText([...both, d(4, "B1", 0, 1, { modo: "buscado" })]), "Está en B1");
+  assert.equal(statusText([d(0, "A1", 0, 0, { modo: "buscado_bajo" }), d(1, "A2", 1, 0, { modo: "buscado" })]), "Está en A1 y A2");
+  assert.equal(statusText([0, 1, 2, 3].map((n) => d(n, `A${n + 1}`, n, 0, { modo: "buscado" }))), "Está en 4 cajones");
+  assert.equal(statusText([d(0, "A1", 0, 0, { modo: "guardar" })]), "Guárdalo en A1");
+  assert.equal(statusText([d(0, "A1", 0, 0, { modo: "encontrado", abierto: true })]), "Encontrado en A1");
 });

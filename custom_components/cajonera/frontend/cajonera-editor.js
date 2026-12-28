@@ -3,11 +3,12 @@
 
 const SCHEMA = [
   { name: "title", selector: { text: {} } },
+  { name: "drawer_color", selector: { color_rgb: {} } },
   { name: "debounce_ms", selector: { number: { min: 0, max: 2000, step: 50, unit_of_measurement: "ms", mode: "box" } } },
 ];
 
-const LABELS = { title: "Título", debounce_ms: "Espera al escribir (ms)" };
-const HELPERS = { debounce_ms: "Cuánto espera la búsqueda tras la última tecla. Por defecto 300." };
+const LABELS = { title: "Título", drawer_color: "Color de los cajones", debounce_ms: "Espera al escribir (ms)" };
+const HELPERS = { drawer_color: "El color del filamento con el que los has impreso.", debounce_ms: "Cuánto espera la búsqueda tras la última tecla. Por defecto 300." };
 
 class CajoneraCardEditor extends HTMLElement {
   constructor() {

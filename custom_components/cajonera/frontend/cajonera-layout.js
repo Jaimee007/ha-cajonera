@@ -44,6 +44,39 @@ export function lampSpec(cell) {
   return { cls: `fx-${effect}`, style: `${vars}background: var(--c1)` };
 }
 
+// The light of a drawer at a given moment, for the 3D view: how bright (0 to 1), in which colour, and whether it
+// needs another frame. `still` (reduced motion) keeps blinking lights on.
+export function effectLevel(cell, now, still = false) {
+  const spec = lampSpec(cell);
+  if (!spec) return { level: 0, rgb: [0, 0, 0], animated: false };
+  const effect = spec.cls.slice(3);
+  const lit = { level: 1, rgb: cell.rgb, animated: false };
+  if (still || effect === "solid" || effect === "glow") return lit;
+  if (effect === "alternate") return { level: 1, rgb: now % 1000 < 500 ? cell.rgb : cell.rgb2, animated: true };
+  if (effect === "breathe") return { ...lit, level: 0.15 + 0.85 * (0.5 - 0.5 * Math.cos((now / 2500) * 2 * Math.PI)), animated: true };
+  const period = effect === "flash" ? 400 : 1000;
+  return { ...lit, level: now % period < period / 2 ? 1 : 0.06, animated: true };
+}
+
+const joinNames = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} y ${names.at(-1)}`);
+
+// One line for the pill under the cabinet: what is lit first, then what is open.
+export function statusText(cajones) {
+  const list = Array.isArray(cajones) ? cajones : [];
+  if (!list.length) return "No hay cajones todavía";
+  const names = (test) => list.filter((c) => c.nombre && test(c)).map((c) => c.nombre).sort((a, b) => a.localeCompare(b, "es", { numeric: true }));
+  const found = names((c) => c.modo === "encontrado");
+  if (found.length) return `Encontrado en ${joinNames(found)}`;
+  const searched = names((c) => c.modo === "buscado" || c.modo === "buscado_bajo");
+  if (searched.length) return searched.length > 3 ? `Está en ${searched.length} cajones` : `Está en ${joinNames(searched)}`;
+  const store = names((c) => c.modo === "guardar");
+  if (store.length) return `Guárdalo en ${joinNames(store)}`;
+  const open = names((c) => c.abierto);
+  if (open.length === 1) return `${open[0]} abierto`;
+  if (open.length) return open.length > 3 ? `${open.length} cajones abiertos` : `Abiertos ${joinNames(open)}`;
+  return "Todo cerrado";
+}
+
 const placed = (c) => Number.isInteger(c.x) && Number.isInteger(c.y) && c.x >= 0 && c.y >= 0;
 
 export function gridCells(cajones) {
@@ -74,13 +107,20 @@ export function gridCells(cajones) {
 export const debounceMs = 300;
 export const DEBOUNCE_RANGE = [0, 2000];
 
+// `drawer_color`: "#rrggbb" or the [r, g, b] of the visual editor; null (the default colour) when it is neither.
+function cssColor(value) {
+  if (typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value.trim())) return value.trim();
+  if (Array.isArray(value) && value.every((v) => Number.isFinite(v))) return rgbCss(value);
+  return null;
+}
+
 // The card's own settings (the rest is configured in the integration's options). Anything invalid falls back to
 // the value the card always had, so an old dashboard config keeps working.
 export function resolveCardConfig(config) {
   const title = typeof config?.title === "string" ? config.title : "Cajonera";
   const ms = config?.debounce_ms;
   const ok = typeof ms === "number" && Number.isFinite(ms) && ms >= DEBOUNCE_RANGE[0] && ms <= DEBOUNCE_RANGE[1];
-  return { title, debounceMs: ok ? ms : debounceMs };
+  return { title, debounceMs: ok ? ms : debounceMs, drawerColor: cssColor(config?.drawer_color) };
 }
 export const minChars = 2;
 

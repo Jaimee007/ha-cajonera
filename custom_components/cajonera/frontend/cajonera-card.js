@@ -13,10 +13,15 @@
 // (the integration serves `cajonera-card.js?v=<version>`), so a release can never
 // mix a new card with cached views or layout. Empty when loaded without a query.
 const V = new URL(import.meta.url).search;
-const { createSequencer, defaultDrawer, fmtQty, isHttpUrl, litFromRows, minChars, parseQty, photoPlan, resolveCardConfig, suggestionRows } =
+const { createSequencer, defaultDrawer, fmtQty, isHttpUrl, litFromRows, minChars, parseQty, photoPlan, resolveCardConfig, statusText, suggestionRows } =
   await import(`./cajonera-layout.js${V}`);
 const { LOW, MAP, NEW_CATEGORY, STYLE, byName, esc, photoKey, viewMethods, withdrawKey } = await import(`./cajonera-views.js${V}`);
 const { createImageUrls, fileToJpegBase64 } = await import(`./cajonera-images.js${V}`);
+
+// The card's typeface, shipped with it. A shadow root cannot declare fonts, so it goes to the document.
+const font = new FontFace("Saira", `url("${new URL("./fonts/saira.woff2", import.meta.url).href}${V}")`, { weight: "400 700", stretch: "75% 100%" });
+document.fonts.add(font);
+const fontReady = font.load().catch(() => null); // without it the fallback font is used
 
 const litKey = (lit) => `${lit.direcciones.join(",")}|${lit.bajos.join(",")}`;
 const BAD_QTY = "Dime una cantidad válida.";
@@ -74,6 +79,16 @@ class CajoneraCard extends HTMLElement {
     // Everything typed survives re-renders: one value per [data-f] field, as strings.
     this._form = { q: "" };
     this._images = createImageUrls((msg) => this._hass.callWS(msg)); // signed photo URLs, one signing per (part, size, version)
+    // The 3D cabinet lives in an element of its own that every render puts back in its place: rebuilding it would
+    // reload the model and lose the view the user turned.
+    this._sceneHost = document.createElement("div");
+    this._sceneHost.className = "scene";
+    this._cabinet = null; // Cabinet3D once loaded
+    this._loadingCabinet = false;
+    this._flat = false; // no WebGL here: draw the plain grid instead
+    this._openSeen = new Set(); // open drawers whose contents were already asked for
+    // A sideways drag turns the cabinet; dashboards with swipe navigation must not change view with it.
+    for (const t of ["touchstart", "touchmove", "touchend"]) this._sceneHost.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
     this._focus = null; // { f, start, end } of the focused field
     this._wantFocus = null; // a field to focus on the next render
     this._prefilled = null; // { text, value } put into "cantidad" by "Actualizar a"
@@ -90,7 +105,10 @@ class CajoneraCard extends HTMLElement {
   }
 
   setConfig(config) {
+    const color = resolveCardConfig(this._config).drawerColor;
     this._config = config || {};
+    if (this._cabinet && resolveCardConfig(this._config).drawerColor !== color) this._dropCabinet();
+    if (this._rendered) this._render();
   }
 
   // The dashboard's visual editor: loaded on demand, with this module's own version query like its siblings.
@@ -104,11 +122,16 @@ class CajoneraCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 8;
+    return 11;
+  }
+
+  connectedCallback() {
+    if (this._rendered) this._mountScene();
   }
 
   disconnectedCallback() {
     clearTimeout(this._timer);
+    this._dropCabinet(); // browsers allow few live WebGL contexts
   }
 
   set hass(hass) {
@@ -184,7 +207,97 @@ class CajoneraCard extends HTMLElement {
     return this._mapDrawers().find((c) => c.direccion === address && !c.error)?.nombre ?? null;
   }
 
+  // The 3D cabinet
+
+  // The drawer shown as chosen: the target of a new part, of the part sheet's form, or the one being looked at.
+  _markedDrawer() {
+    if (this._screen === "crear") return this._target?.direccion ?? null;
+    if (this._screen === "ficha") return this._form.cajon ? Number(this._form.cajon) : null;
+    return this._selected;
+  }
+
+  _mountScene() {
+    const slot = this.shadowRoot.querySelector("[data-scene]");
+    if (!slot || this._flat) return;
+    if (this._sceneHost.parentNode !== slot) slot.append(this._sceneHost);
+    if (this._cabinet) this._syncCabinet();
+    else this._loadCabinet();
+  }
+
+  async _loadCabinet() {
+    if (this._loadingCabinet || !this.isConnected) return;
+    this._loadingCabinet = true;
+    this._sceneHost.innerHTML = `<p class="wait">Montando la cajonera…</p>`;
+    try {
+      const [{ Cabinet3D }] = await Promise.all([import(`./cajonera-3d.js${V}`), fontReady]);
+      if (!this.isConnected) return;
+      this._sceneHost.textContent = "";
+      this._cabinet = new Cabinet3D(this._sceneHost, {
+        color: resolveCardConfig(this._config).drawerColor,
+        onTap: (address) => this._onCell(address),
+        onLost: () => {
+          // The phone took the graphics memory back (usually in the background): start again.
+          this._dropCabinet();
+          setTimeout(() => this._mountScene(), 1000);
+        },
+      });
+      this._syncCabinet();
+    } catch (err) {
+      console.warn("cajonera-card: no 3D view, using the grid", err);
+      this._dropCabinet();
+      this._flat = true;
+      this._sceneHost.remove();
+      this._render();
+    } finally {
+      this._loadingCabinet = false;
+    }
+  }
+
+  _dropCabinet() {
+    this._cabinet?.destroy();
+    this._cabinet = null;
+    this._sceneHost.textContent = "";
+    this._openSeen.clear();
+  }
+
+  _syncCabinet() {
+    if (!this._cabinet) return;
+    const drawers = this._mapDrawers();
+    this._cabinet.update(drawers);
+    this._cabinet.mark(this._markedDrawer());
+    for (const c of drawers) {
+      if (!c.abierto) this._openSeen.delete(c.direccion);
+      else if (!this._openSeen.has(c.direccion)) {
+        this._openSeen.add(c.direccion);
+        this._fillDrawer(c.direccion);
+      }
+    }
+  }
+
+  // What an open drawer shows inside. Reading the contents lights nothing; if it fails the drawer looks empty.
+  async _fillDrawer(address) {
+    try {
+      const res = await this._hass.callWS({
+        type: "call_service",
+        domain: "cajonera",
+        service: "contenido_cajon",
+        service_data: { direccion: address },
+        return_response: true,
+      });
+      const rows = (res?.response?.piezas ?? []).filter((p) => Number(p.cantidad) > 0);
+      this._cabinet?.setContents(address, rows.map((p) => String(p.pieza)));
+    } catch {
+      this._openSeen.delete(address); // the next update of the map tries again
+    }
+  }
+
   // Search screen
+
+  // The search box sits under the cabinet: on a phone the keyboard would cover the suggestions, so move the box up,
+  // leaving the lower half of the cabinet in sight (scroll-margin-top in the styles).
+  _makeRoomForKeyboard() {
+    setTimeout(() => this.shadowRoot.querySelector(".search")?.scrollIntoView({ block: "start", behavior: "smooth" }), 250);
+  }
 
   _onQuery(value) {
     this._form.q = value;
@@ -407,12 +520,25 @@ class CajoneraCard extends HTMLElement {
       // The cabinet must light the drawer the card targets, not the one it suggested.
       this._callNoResponse("guardar_aqui", { direccion: address });
       this._render();
+    } else if (this._screen === "ficha") {
+      this._pickDrawer(address);
     } else {
       this._openDrawer(address);
     }
   }
 
   // Part sheet
+
+  // Tapping the cabinet chooses the drawer of "Añadir", "Retirar" or "Actualizar a", like the drop-down does.
+  _pickDrawer(address) {
+    const own = this._sheet?.cajones?.some((r) => r.direccion === address);
+    const name = this._drawerName(address);
+    if (!name) return this._toast("Ese cajón no tiene posición válida.");
+    if (this._form.accion === "retirar" && !own) return this._toast(`Esta pieza no está en el ${name}.`);
+    this._form.cajon = String(address);
+    if (this._form.accion === "actualizar") this._prefill(this._form.cajon);
+    this._render();
+  }
 
   // The create screen owns the magenta "store here" light: put it out when leaving.
   _leaveCreate() {
@@ -872,6 +998,7 @@ class CajoneraCard extends HTMLElement {
   // Events (delegated)
 
   _onClick(e) {
+    if (e.target?.dataset?.f === "q" && matchMedia("(pointer: coarse)").matches) this._makeRoomForKeyboard();
     const el = e.target?.closest?.("[data-act],[data-sug],[data-addr]");
     if (!el || el.disabled) return;
     const ds = el.dataset;
@@ -930,6 +1057,8 @@ class CajoneraCard extends HTMLElement {
     if (f === "cajon" && this._form.accion === "actualizar") {
       this._prefill(value);
       this._render();
+    } else if (f === "cajon") {
+      this._syncCabinet(); // it marks the chosen drawer
     } else if (f === "desde") {
       if (this._form.hasta === value) this._form.hasta = "";
       this._render();
@@ -1004,13 +1133,14 @@ class CajoneraCard extends HTMLElement {
       { ficha: () => this._sheetHtml(), crear: () => this._createHtml(), editar: () => this._editHtml() }[this._screen]?.() ??
       this._searchHtml();
     root.innerHTML = `<style>${STYLE}</style>
-      <ha-card header="${esc(resolveCardConfig(this._config).title)}">
+      <ha-card>
         <div class="wrap">
           <div data-live="warn">${this._warnHtml()}</div>
           ${body}
         </div>
       </ha-card>`;
     this._rendered = true;
+    this._mountScene();
     this._resolveImages();
 
     if (this._focus) {
@@ -1031,12 +1161,19 @@ class CajoneraCard extends HTMLElement {
   _renderLive() {
     const root = this.shadowRoot;
     const cell = root.activeElement?.dataset?.addr;
-    const parts = { warn: () => this._warnHtml(), grid: () => this._gridHtml(), low: () => this._lowHtml() };
+    const parts = {
+      warn: () => this._warnHtml(),
+      cab: () => this._headHtml(),
+      status: () => esc(statusText(this._mapDrawers())),
+      grid: () => this._gridHtml(),
+      low: () => this._lowHtml(),
+    };
     root.querySelectorAll("[data-live]").forEach((el) => {
       const html = parts[el.dataset.live]?.();
       if (html !== undefined) el.innerHTML = html;
     });
     if (cell !== undefined) root.querySelector(`[data-addr="${Number(cell)}"]`)?.focus();
+    this._syncCabinet();
   }
 
   _renderSuggestions() {
