@@ -4,7 +4,7 @@
 
 // Same version query as the entry module (see cajonera-card.js): one instance of layout.
 const V = new URL(import.meta.url).search;
-const { fmtQty, gridCells, lampSpec, panelModel, rowLabel } = await import(`./cajonera-layout.js${V}`);
+const { fmtQty, gridCells, lampSpec, panelModel, resolveCardConfig, rowLabel, statusText } = await import(`./cajonera-layout.js${V}`);
 
 export const MAP = "sensor.cajonera_mapa";
 export const LOW = "sensor.cajonera_existencias_bajas";
@@ -44,16 +44,41 @@ const NARROW = `
 
 export const STYLE = `
   :host { display: block; }
-  ha-card { padding: 16px; }
+  /* The card has its own dark green look in every theme: it redefines the theme's colours for everything inside. */
+  ha-card { --primary-color: #5ef0d0; --text-primary-color: #04201f; --primary-text-color: #e9f6f4;
+    --secondary-text-color: #9dbcba; --secondary-background-color: #17474c; --card-background-color: #0c2f33;
+    --divider-color: #1d5056; --error-color: #ff8a7a; --warning-color: #ffb347; color-scheme: dark;
+    padding: 16px; border: 0; border-radius: 26px; overflow: hidden; color: var(--primary-text-color);
+    background: radial-gradient(120% 460px at 50% 150px, #12545a 0, #08292d 62%, #051a1d 100%);
+    font-family: Saira, "Arial Narrow", sans-serif; font-size: 16px; line-height: 1.4; }
+  .cab { display: flex; justify-content: space-between; gap: 16px; padding: 0 2px; }
+  .cab div:last-child { text-align: right; }
+  .cab span { display: block; font-size: 14px; color: var(--secondary-text-color); }
+  .cab b { font-size: 26px; font-weight: 600; font-stretch: 80%; line-height: 1.05; }
+  .slot { margin: 0 -16px; }
+  .slot:empty { display: none; }
+  .scene { position: relative; height: 330px; cursor: grab; }
+  .slot.short .scene { height: 240px; }
+  .scene canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: block; touch-action: pan-y;
+    -webkit-tap-highlight-color: transparent; }
+  .scene .wait { position: absolute; inset: 45% 0 auto; margin: 0; text-align: center; color: var(--secondary-text-color); }
+  .pillrow { display: flex; justify-content: center; margin: 0 0 14px; }
+  .pill { display: inline-flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 17px; border-radius: 21px; font-size: 17px;
+    font-weight: 600; background: var(--primary-color); color: var(--text-primary-color); }
+  .pill::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: currentColor; }
+  /* The drawers for keyboard and screen reader: out of sight until one has the focus. */
+  .keys { position: relative; height: 0; display: flex; justify-content: center; }
+  .keys button { position: absolute; bottom: 8px; }
+  .keys button:not(:focus-visible) { width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
   .wrap { container-type: inline-size; }
   button, input, select { font: inherit; min-height: 44px; box-sizing: border-box; }
-  input, select { min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--divider-color);
+  input, select { min-width: 0; padding: 8px 14px; border-radius: 22px; border: 1px solid var(--divider-color);
     background: var(--card-background-color); color: var(--primary-text-color); width: 100%; }
-  button { padding: 8px 14px; border-radius: 8px; border: 0; cursor: pointer;
+  button { padding: 8px 16px; border-radius: 22px; font-weight: 500; border: 0; cursor: pointer;
     background: var(--primary-color); color: var(--text-primary-color, #fff); }
   button.secondary { background: var(--secondary-background-color); color: var(--primary-text-color); }
   button.link { background: none; color: var(--primary-text-color); padding: 0; text-align: left; font-weight: 500;
-    flex: 1 1 140px; min-width: 0; }
+    flex: 1 1 96px; min-width: 0; }
   button:disabled { opacity: .5; cursor: default; }
   button:focus-visible, input:focus-visible, select:focus-visible, .cell:focus-visible {
     outline: 2px solid var(--primary-color); outline-offset: 2px; }
@@ -62,9 +87,12 @@ export const STYLE = `
   .bar { display: flex; justify-content: space-between; gap: 8px; }
   .meta, .phrase, .hint { color: var(--secondary-text-color); margin: 4px 0; }
   .desc { margin: 4px 0; }
-  .search { display: flex; gap: 8px; }
+  .search { display: flex; gap: 8px; scroll-margin-top: 210px; }
+  .search input { min-height: 50px; border: 0; border-radius: 25px; padding: 8px 18px; font-size: 17px; background: var(--secondary-background-color); }
+  .search input::placeholder { color: var(--secondary-text-color); opacity: 1; }
+  .search button { min-height: 50px; border-radius: 25px; }
   .search input, .newcat input { flex: 1 1 0; width: auto; }
-  .sugs { list-style: none; margin: 4px 0 0; padding: 0; border: 1px solid var(--divider-color); border-radius: 8px; overflow: hidden; }
+  .sugs { list-style: none; margin: 4px 0 0; padding: 0; border: 1px solid var(--divider-color); border-radius: 20px; overflow: hidden; }
   .sugs li { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 10px; cursor: pointer;
     border-bottom: 1px solid var(--divider-color); }
   .sugs li:last-child { border-bottom: 0; }
@@ -75,14 +103,14 @@ export const STYLE = `
   .rows { list-style: none; margin: 8px 0 0; padding: 0; }
   .rows li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 44px; padding: 2px 0;
     border-bottom: 1px solid var(--divider-color); }
-  .rows .name { flex: 1 1 140px; min-width: 0; }
-  .rows .where { font-weight: 600; min-width: 2.5em; }
+  .rows .name { flex: 1 1 96px; min-width: 0; }
+  .rows .where { font-weight: 600; color: var(--primary-color); min-width: 2.5em; }
   .rows .qty { min-width: 4em; text-align: right; font-variant-numeric: tabular-nums; }
   .rows .dots { flex: 1; border-bottom: 1px dotted var(--divider-color); align-self: center; }
-  .rows input { width: 5em; flex: 0 0 5em; }
+  .rows input { width: 3.6em; flex: 0 0 3.6em; padding: 8px; text-align: center; }
   .low { color: var(--error-color, #db4437); font-weight: 600; }
   .empty { color: var(--secondary-text-color); }
-  .seg { display: flex; margin: 16px 0 8px; border-radius: 8px; overflow: hidden; border: 1px solid var(--primary-color); }
+  .seg { display: flex; margin: 16px 0 8px; border-radius: 23px; overflow: hidden; border: 1px solid var(--primary-color); }
   .seg button { flex: 1; border-radius: 0; background: none; color: var(--primary-text-color); padding: 8px 4px; }
   .seg button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -134,7 +162,7 @@ export const STYLE = `
   .photoctl .newcat { flex: 1 1 260px; margin: 0; }
   .photoctl .hint { flex-basis: 100%; margin: 0; }
   .filebtn { position: relative; display: inline-flex; align-items: center; min-height: 44px; box-sizing: border-box;
-    padding: 8px 14px; border-radius: 8px; cursor: pointer; background: var(--primary-color); color: var(--text-primary-color, #fff); }
+    padding: 8px 16px; border-radius: 22px; font-weight: 500; cursor: pointer; background: var(--primary-color); color: var(--text-primary-color, #fff); }
   .filebtn input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; } /* still focusable */
   .filebtn:focus-within { outline: 2px solid var(--primary-color); outline-offset: 2px; }
   .filebtn.off { opacity: .5; cursor: default; }
@@ -155,6 +183,20 @@ export const viewMethods = {
         placeholder="${esc(placeholder)}" ${required ? "required" : ""}></label>`;
   },
 
+  // Where the card puts the 3D view after every render (it owns the element, see _mountScene). `short` on the
+  // screens where the form matters more than the cabinet.
+  _sceneHtml(short = false) {
+    return `<div class="slot ${short ? "short" : ""}" data-scene></div><div data-live="grid">${this._gridHtml()}</div>`;
+  },
+
+  _headHtml() {
+    const { title } = resolveCardConfig(this._config);
+    const n = this._mapDrawers().length;
+    const low = this._hass?.states[LOW]?.attributes?.piezas?.length ?? 0;
+    return `<div><span>${esc(title)}</span><b>${n === 1 ? "1 cajón" : `${n} cajones`}</b></div>
+      <div><span>Quedan pocas</span><b>${low ? (low === 1 ? "1 pieza" : `${low} piezas`) : "Ninguna"}</b></div>`;
+  },
+
   _backBar(extra = "") {
     return `<div class="bar"><button type="button" class="secondary" data-act="volver">← Volver</button>${extra}</div>`;
   },
@@ -164,6 +206,9 @@ export const viewMethods = {
   _searchHtml() {
     const q = this._form.q ?? "";
     return `
+      <div class="cab" data-live="cab">${this._headHtml()}</div>
+      ${this._sceneHtml()}
+      <div class="pillrow"><div class="pill" role="status" data-live="status">${esc(statusText(this._mapDrawers()))}</div></div>
       <form class="search" data-form="buscar" role="search">
         <input data-f="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off"
           spellcheck="false" placeholder="Buscar pieza…" aria-label="Buscar pieza" value="${esc(q)}"
@@ -172,7 +217,6 @@ export const viewMethods = {
       </form>
       <div data-live="sugs">${this._sugsHtml()}</div>
       ${this._pending.has("open") ? `<p class="phrase">Abriendo ficha…</p>` : ""}
-      <div data-live="grid">${this._gridHtml()}</div>
       <div data-panel>${this._panelHtml()}</div>
       <div data-live="low">${this._lowHtml()}</div>
       <div class="actions">
@@ -181,8 +225,8 @@ export const viewMethods = {
       </div>`;
   },
 
-  // The one panel below the grid: the last action wins (search results or the tapped drawer's contents).
-  // It sits below the grid so the grid never shifts under the finger. Not a [data-live] region: only _render() redraws it.
+  // The one panel below the cabinet: the last action wins (search results or the tapped drawer's contents).
+  // It sits below so the cabinet never shifts under the finger. Not a [data-live] region: only _render() redraws it.
   _panelHtml() {
     const m = panelModel(this._panel);
     if (!m) return "";
@@ -260,7 +304,20 @@ export const viewMethods = {
   _gridHtml() {
     const g = gridCells(this._mapDrawers());
     if (!g.cells.length) return `<p class="empty">No hay cajones todavía.</p>`;
-    const marked = this._screen === "crear" ? this._target?.direccion : this._selected;
+    const marked = this._markedDrawer();
+    const unplaced = g.unplaced.length
+      ? `<p class="unplaced">Sin posición: ${g.unplaced.map((c) => `cajón ${Number(c.direccion)}${c.error ? ` (${esc(c.error)})` : ""}`).join(", ")}</p>`
+      : "";
+    if (!this._flat) {
+      const keys = g.cells
+        .map((c) => {
+          const state = [c.abierto && "abierto", c.bajo && "existencias bajas", c.error].filter(Boolean).join(", ");
+          return `<button type="button" data-addr="${Number(c.direccion)}" aria-pressed="${marked === c.direccion}">Cajón ${esc(c.nombre ?? "?")}${state ? `, ${esc(state)}` : ""}</button>`;
+        })
+        .join("");
+      return `<div class="keys">${keys}</div>${unplaced}`;
+    }
+    // No 3D on this device: the cabinet as a plain grid.
     const rowLabels = Array.from({ length: g.rows }, (_, i) => `<div>${rowLabel(g.rows - 1 - i)}</div>`).join("");
     const colLabels = Array.from({ length: g.cols }, (_, i) => `<div>${i + 1}</div>`).join("");
     const cells = g.cells
@@ -279,9 +336,6 @@ export const viewMethods = {
           </div>`;
       })
       .join("");
-    const unplaced = g.unplaced.length
-      ? `<p class="unplaced">Sin posición: ${g.unplaced.map((c) => `cajón ${Number(c.direccion)}${c.error ? ` (${esc(c.error)})` : ""}`).join(", ")}</p>`
-      : "";
     return `<div class="gridwrap">
         <div class="rowlabels" style="grid-template-rows: repeat(${g.rows}, 1fr)">${rowLabels}</div>
         <div class="grid" style="grid-template-columns: repeat(${g.cols}, 1fr); grid-template-rows: repeat(${g.rows}, auto)">${cells}</div>
@@ -342,6 +396,7 @@ export const viewMethods = {
       : "";
     return `
       ${this._backBar(`<button type="button" class="secondary" data-act="editar">Editar</button>`)}
+      ${this._sceneHtml(true)}
       ${s.imagen ? `<div class="photobox">${this._imageHtml("grande", s.pieza_pk, s.imagen)}</div>` : ""}
       <h2>${esc(s.nombre)}</h2>
       ${meta ? `<p class="meta">${meta}</p>` : ""}
@@ -430,7 +485,7 @@ export const viewMethods = {
     const name = t ? this._drawerName(t.direccion) ?? `dirección ${t.direccion}` : null;
     const drawer = t
       ? `<b>${esc(name)}</b> (${t.origen === "sugerido" ? "sugerido" : "elegido"}) · toca otro para cambiarlo`
-      : "Toca un cajón en la cuadrícula";
+      : "Toca un cajón de abajo";
     const exists = this._exists
       ? `<p class="exists">${esc(this._exists.frase)} <button type="button" data-act="abrir" ${this._dis("open")}>Abrir</button></p>`
       : "";
@@ -441,6 +496,7 @@ export const viewMethods = {
         ${this._input("c_nombre", { label: "Nombre", required: true })}
         ${this._categoryField("c_")}
         <div class="f"><span>Cajón</span><span>${drawer}${this._hint ? `<br><small class="hint">${esc(this._hint)}</small>` : ""}</span></div>
+        ${this._sceneHtml(true)}
         ${this._input("c_cantidad", { label: "Cantidad", mode: "decimal", required: true })}
         ${this._input("c_ipn", { label: "Ref./IPN", placeholder: "opcional" })}
         ${this._input("c_minimo", { label: "Mínimo", mode: "decimal", placeholder: "opcional" })}
@@ -449,8 +505,7 @@ export const viewMethods = {
         ${this._photoCreateHtml()}
         ${exists}
         <button type="submit" class="block" ${this._dis("crear") || this._dis("c_foto")}>Crear pieza</button>
-      </form>
-      <div data-live="grid">${this._gridHtml()}</div>`;
+      </form>`;
   },
 
   _editHtml() {

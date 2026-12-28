@@ -1,7 +1,7 @@
 # ha-cajonera
 
-Home Assistant integration for the modular drawer cabinet ("cajonera"): a search box, a drawer
-grid, drawer contents with a withdraw action and a low-stock list, backed by
+Home Assistant integration for the modular drawer cabinet ("cajonera"): a search box, a 3D view
+of the cabinet, drawer contents with a withdraw action and a low-stock list, backed by
 [InvenTree](https://inventree.org). Until the cabinet controller firmware exists, a drawer
 simulator inside the integration plays its part. The hardware, firmware and inventory design live in
 [Modular_Drawers](https://github.com/Jaimee007/Modular_Drawers), see its
@@ -49,6 +49,7 @@ The card has its own, small configuration, also available from the dashboard's v
 | Option | Default | Meaning |
 |---|---|---|
 | `title` | `Cajonera` | The card's header |
+| `drawer_color` | `#c8623f` | The colour of the drawers in the 3D view: `"#rrggbb"`, or the `[r, g, b]` list the visual editor saves |
 | `debounce_ms` | `300` | How long the search waits after the last key (0 to 2000) |
 
 ```yaml
@@ -59,6 +60,21 @@ debounce_ms: 400
 
 The lights are **not** configured in the card: voice and services light drawers too, so the pattern has to be the same
 whoever asks. They are set in the integration's options and the card draws what the integration reports.
+
+### The 3D view
+
+The cabinet is drawn with the real printed parts of
+[Modular_Drawers](https://github.com/Jaimee007/Modular_Drawers), laid out as `sensor.cajonera_mapa` says. A drawer lights
+up with the colour and effect the integration reports, slides out while it is open and then shows a few pieces that
+stand for its contents (chosen from the part names, they are not a count). A red dot next to a drawer's name means low
+stock. Tap a drawer to choose it and drag sideways to turn the cabinet.
+
+- Address 0 is drawn as the controller's module, with its shorter drawer. A double drawer is the single one stretched,
+  because it has no CAD yet.
+- Everything is served by the integration (three.js r170 and the Saira typeface included), so it works without internet.
+- Where the browser has no WebGL the card draws the plain grid instead.
+- To rebuild `cajonera-meshes.js` after changing the parts (needs `numpy`):
+  `python tools/build_meshes.py <cajon_1x1/stl> <base/stl>`.
 
 ### Migrating from the manual zip
 

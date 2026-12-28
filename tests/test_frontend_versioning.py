@@ -20,7 +20,7 @@ def _text(path: Path) -> str:
 
 
 def test_entry_and_views_have_no_static_relative_imports():
-    for name in ("cajonera-card.js", "cajonera-views.js", "cajonera-images.js", "cajonera-editor.js"):
+    for name in ("cajonera-card.js", "cajonera-views.js", "cajonera-images.js", "cajonera-editor.js", "cajonera-3d.js"):
         assert not STATIC_RELATIVE_IMPORT.search(_text(FRONTEND / name)), name
 
 
@@ -38,6 +38,15 @@ def test_card_imports_the_editor_with_the_entry_version():
     card = _text(FRONTEND / "cajonera-card.js")
     assert "await import(`./cajonera-editor.js${V}`)" in card
     assert "getConfigElement" in card and "getStubConfig" in card
+
+
+def test_3d_view_is_loaded_on_demand_with_the_entry_version():
+    assert "import(`./cajonera-3d.js${V}`)" in _text(FRONTEND / "cajonera-card.js")
+    view = _text(FRONTEND / "cajonera-3d.js")
+    assert "new URL(import.meta.url).search" in view
+    for sibling in ("three.module.min.js", "cajonera-meshes.js", "cajonera-layout.js"):
+        assert (FRONTEND / sibling).is_file()
+        assert f"await import(`./{sibling}${{V}}`)" in view
 
 
 def test_layout_and_images_stay_leaf_modules():
