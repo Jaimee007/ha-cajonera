@@ -59,7 +59,7 @@ class HAError(Exception):
         self.sent = sent
 
 
-# ---- Logging: names and outcomes only. The event carries an access token; never log it.
+# ---- Logging: names, outcomes and how many values each slot matched. The event carries an access token; never log it.
 
 def _log(intent: str, slots: list, outcome: str) -> None:
     logger.info("intent=%s slots=%s outcome=%s", intent, ",".join(sorted(slots)), outcome)
@@ -83,6 +83,22 @@ def _resolved_ids(slot: dict | None) -> list:
     return ids
 
 
+def _slot_summary(slots: dict) -> list:
+    """For the log: each slot with how it was understood, never what was said. `producto:0` was heard but matches no
+    value of the model, `producto:3` matches three, `producto:-` is empty and `cantidad:?` is not a list of ours."""
+    out = []
+    for name, slot in slots.items():
+        slot = slot or {}
+        if not slot.get("value"):
+            how = "-"
+        elif "resolutions" in slot:
+            how = str(len(_resolved_ids(slot)))
+        else:
+            how = "?"
+        out.append(f"{name}:{how}")
+    return out
+
+
 def resolve_producto(slot: dict | None) -> dict:
     """`{"pieza_pk": n}`, `{"pieza_pks": [...]}` (a shared keyword), `{"texto": "..."}` or `{}`."""
     ids = []
@@ -95,7 +111,9 @@ def resolve_producto(slot: dict | None) -> dict:
             ids.append(number)
     value = ((slot or {}).get("value") or "").strip()
     if len(ids) == 1:
-        return {"pieza_pk": ids[0]}
+        # The words travel too: if the part no longer exists in InvenTree (an outdated skill model), Home Assistant
+        # can still look for what was said.
+        return {"pieza_pk": ids[0], "texto": value} if value else {"pieza_pk": ids[0]}
     if ids:
         # A shared word ("tornillos") resolves to several parts; the words the user said ("tornillos M3X8")
         # travel with them so Home Assistant can pick the one that was named.
@@ -212,35 +230,26 @@ def _fill(state: dict, intent_name: str, slots: dict) -> tuple[dict | None, str 
             ids = [resolved["pieza_pk"]]
         else:
             ids = list(resolved.get("pieza_pks", []))
+        said = resolved.get("texto")
         narrowed = [i for i in ids if i in offered] if offered else ids
+        if not ids and offered and said:
+            narrowed = offered  # Alexa matched nothing, but Home Assistant may recognise the words among the options
         if not narrowed:
-            return None, "¿Cuál?"
+            return None, state.get("pregunta") or "¿Cuál?"
         if len(narrowed) == 1:
             request["pieza_pk"] = narrowed[0]
             request.pop("pieza_pks", None)
             request.pop("texto", None)
             return request, None
-        if not offered:
-            # The question had no options (HA did not know the part yet): let HA see every candidate and ask.
-            request["pieza_pks"] = narrowed[:MAX_OPCIONES]
-            request.pop("pieza_pk", None)
-            request.pop("texto", None)
-            return request, None
-        # Still ambiguous among the options offered: keep the survivors and ask again, locally. This is a
-        # question, not a failure (the user did answer).
-        survivors = [o for o in opciones if isinstance(o, dict) and o.get("pieza_pk") in narrowed]
-        state["request"] = {**request, "pieza_pks": narrowed}
-        state["opciones"] = survivors
-        state["_otra_pregunta"] = True
-        names = [o["nombre"] for o in survivors]
-        if len(names) > 3:
-            names = names[:3] + [f"{len(survivors) - 3} más"]
-        return None, "Sigue habiendo varias: " + _join(names) + ". ¿Cuál?"
+        # Several are left: HA compares the words of THIS answer ("m tres por ocho") with their names, and asks again
+        # if they still fit more than one. The words of the first order ("tornillos") are no use any more.
+        request["pieza_pks"] = narrowed[:MAX_OPCIONES]
+        request.pop("pieza_pk", None)
+        request.pop("texto", None)
+        if said:
+            request["texto"] = said
+        return request, None
     return None, "¿Qué quieres hacer?"
-
-
-def _join(items: list) -> str:
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " y " + items[-1]
 
 
 ENDING_INTENTS = ("AMAZON.StopIntent", "AMAZON.CancelIntent", "AMAZON.NoIntent", "AMAZON.NavigateHomeIntent")
@@ -313,12 +322,6 @@ def _handle(event: dict, call_ha, fallback_buscar, remaining_ms) -> dict:
             return speak("¿Qué quieres hacer?", end=False)
         request, reask = _fill(state, name, slots)
         if request is None:
-            if state.pop("_otra_pregunta", False):
-                # Narrowed but still ambiguous: a new question, not a failure.
-                preguntas = state.get("preguntas", 0) + 1
-                if preguntas > MAX_PREGUNTAS:
-                    return speak(PANEL)
-                return _ask(reask, {**state, "preguntas": preguntas, "fallos": 0, "pregunta": reask})
             fallos = state.get("fallos", 0) + 1
             if fallos >= MAX_FALLOS:
                 return speak(PANEL)
@@ -458,5 +461,5 @@ def lambda_handler(event, context):
         logger.error("unexpected error type=%s", type(err).__name__)
         response = speak("Ha ocurrido un error. Inténtalo de nuevo.")
         outcome = "error"
-    _log(intent.get("name") or request.get("type", "?"), list((intent.get("slots") or {}).keys()), outcome)
+    _log(intent.get("name") or request.get("type", "?"), _slot_summary(intent.get("slots") or {}), outcome)
     return response

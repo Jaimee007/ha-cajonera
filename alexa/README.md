@@ -51,7 +51,10 @@ Then, in the Alexa developer console: **Build → Interaction Model → JSON Edi
 
 Tips that make recognition better:
 - Give every part **keywords** in InvenTree, written the way you say them: "resistencias, 10k, diez kilos".
-  Digits are spelled out for you ("m3 por 8" also becomes "m tres por ocho").
+  Digits are spelled out for you ("m3 por 8" also becomes "m tres por ocho"), and so are sizes and units in names
+  ("100nF" is also "cien nano", "Resistencia 10k" is also "resistencias de diez k").
+- Regenerate the model after **deleting** a part too. A deleted part that is still in the model is ignored, but it can
+  take the place of the one you meant.
 - A word shared by several parts ("tornillos") is fine: a search lights all of them, and a write asks which one.
 
 ## 3. Home Assistant
@@ -71,8 +74,10 @@ token you gave the Lambda needs no administrator rights.
 
 ## Troubleshooting
 
-- **Logs.** CloudWatch shows only the intent name, the slot names and the outcome. This is on purpose: the Alexa
-  event carries an access token. To debug, replay the same event locally.
+- **Logs.** CloudWatch shows only the intent name, the slots with how each was understood, and the outcome.
+  `producto:0` means Alexa heard something that matches no value of the model (add keywords or regenerate it),
+  `producto:3` that it matches three parts, `producto:-` that the slot is empty. What was said is not logged, and the
+  Alexa event never is: it carries an access token. To debug, replay the same event locally.
 - **"No he podido hablar con Home Assistant, no he cambiado nada."** The request never reached HA: check `HA_URL`,
   the token and that HA is reachable from the internet.
 - **"No sé si se ha registrado."** The request reached HA but no answer came back in time. Ask how many are left

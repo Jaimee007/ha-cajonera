@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 from logic.models import Location, Part, StockItem
-from logic.search import DOWN_PHRASE
+from logic.search import DOWN_PHRASE, NO_MATCH_PHRASE
 from logic.voice import Pregunta, VoiceResult, resolve_parts, voz_buscar
 from logic.withdraw import Context
 from fakes import FakeInventory
@@ -390,3 +390,25 @@ async def test_buscar_caps_lit_drawers_at_the_configured_max_lit():
     r = await voz_buscar(fake, locs, None, NOW, pieza_pk=5, max_lit=3)
     assert len(r.iluminar) == 3
     assert r.frase.endswith("enciendo los 3 primeros.")
+
+
+# ---- A part deleted from InvenTree that the skill's model still lists
+
+async def test_a_deleted_candidate_does_not_spoil_the_others():
+    parts = [part(13, "Tornillo M3x8", 120), part(14, "Tornillo M3x12", 80)]
+    fake = inv(parts, [item(30, 13, 5, 11), item(31, 14, 5, 12)])
+    r = await voz_buscar(fake, LOCS, None, NOW, pieza_pks=[13, 14, 2], texto="tornillos")
+    assert sorted(r.iluminar) == [17, 18]
+
+
+async def test_a_deleted_part_falls_back_to_the_words_said():
+    fake = inv([part(13, "Tornillo M3x8", 120)], [item(30, 13, 5, 11)])
+    r = await voz_buscar(fake, LOCS, None, NOW, pieza_pk=2, texto="tornillo m tres")
+    assert r.iluminar == [17]
+    assert (await voz_buscar(fake, LOCS, None, NOW, pieza_pk=2)).frase == NO_MATCH_PHRASE
+
+
+async def test_an_inventree_failure_is_not_taken_for_a_deleted_part():
+    fake = inv([part(13, "Tornillo M3x8", 120)], [item(30, 13, 5, 11)])
+    fake.fail_on = {"get_part"}
+    assert (await voz_buscar(fake, LOCS, None, NOW, pieza_pk=13, texto="tornillo")).frase == DOWN_PHRASE

@@ -1,6 +1,8 @@
 import pytest
 
-from spoken import clean, drawer_synonyms, number_to_spanish, plural_variants, spoken_forms
+from spoken import (
+    clean, drawer_synonyms, name_variants, number_to_spanish, plural_variants, spoken_forms, spoken_variants,
+)
 
 
 @pytest.mark.parametrize("n,words", [
@@ -78,3 +80,21 @@ def test_drawer_synonyms_other_letters_and_numbers():
 def test_drawer_synonyms_beyond_j_are_empty():
     assert drawer_synonyms("K1") == []
     assert drawer_synonyms("") == [] and drawer_synonyms("Cajón 7") == []
+
+
+def test_spoken_variants_say_sizes_and_units_like_a_person():
+    assert spoken_variants("M3x12") == ["m tres x doce", "m tres por doce"]
+    assert spoken_variants("100nF") == ["cien nf", "cien nanofaradios", "cien nano"]
+    assert "led rojo cinco milímetros" in spoken_variants("LED rojo 5mm")
+    assert spoken_variants("Caja mixta") == ["caja mixta"]  # an "x" inside a word is not a size
+
+
+def test_name_variants_add_de_and_the_plural():
+    forms = name_variants("Tornillo M3x8")
+    assert forms[0] == "tornillo m tres x ocho"
+    for said in ("tornillo m tres por ocho", "tornillos m tres por ocho", "tornillo de m tres por ocho"):
+        assert said in forms
+    assert "condensadores de cien nano" in name_variants("Condensador 100nF")
+    assert name_variants("Huevos") == ["huevos"]
+    assert name_variants("Cable plano IDC 6 hilos") == ["cable plano idc seis hilos", "cables plano idc seis hilos"]
+    assert name_variants("LED RGB") == ["led rgb"]

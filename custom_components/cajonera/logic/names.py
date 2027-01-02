@@ -20,8 +20,8 @@ _UNITS = {"cero": 0, "uno": 1, "un": 1, "una": 1, "dos": 2, "tres": 3, "cuatro":
 _TENS = {"treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90}
 _HUNDREDS = {"cien": 100, "ciento": 100, "doscientos": 200, "trescientos": 300, "cuatrocientos": 400,
              "quinientos": 500, "seiscientos": 600, "setecientos": 700, "ochocientos": 800, "novecientos": 900}
-_LETTERS = {"eme": "m", "ene": "n", "efe": "f", "ele": "l", "ese": "s", "equis": "x", "ce": "c", "be": "b", "ve": "v",
-            "de": None}  # "de" is a word ("cable de tres metros"), not the letter d: it is left alone
+_LETTERS = {"eme": "m", "ene": "n", "efe": "f", "ele": "l", "ese": "s", "equis": "x", "ce": "c", "be": "b", "ve": "v"}
+_FILLER = {"el", "la", "los", "las", "de", "del"}  # "el tornillo de m tres por ocho" names "Tornillo M3x8"
 _SPOKEN_X = {"por", "equis"}  # "m tres por ocho" and "m tres equis ocho" both mean "m3x8"
 
 
@@ -94,8 +94,8 @@ def normalize(text: str) -> str:
     """A plain comparable form: "tornillos M3X8", "tornillo m tres por ocho" -> "tornillom3x8"."""
     text = _strip_accents((text or "").lower())
     text = re.sub(r"[^a-z0-9ñ ]+", " ", text)
-    words = text.split()
-    words = [("x" if w in _SPOKEN_X else (_LETTERS[w] if _LETTERS.get(w) else w)) for w in words]
+    words = [w for w in text.split() if w not in _FILLER]
+    words = [("x" if w in _SPOKEN_X else (_LETTERS.get(w, w))) for w in words]
     words = words_to_digits(words)
     plain = "".join(words)
     # Plural of the first word ("tornillos m3x8" and "tornillo m3x8" are the same name).
@@ -116,7 +116,8 @@ def narrow_by_text(parts: list[Part], text: str | None) -> list[Part]:
     """From the candidates Alexa resolved for a shared word, the ones the spoken text really names.
 
     An exact match of the whole name wins; otherwise the parts whose name contains what was said; if nothing is
-    left, or the text says nothing more than the shared word, every candidate stays (the caller then asks).
+    left, those with a keyword the text ends with ("condensador cien nano" and the keyword "100 nano"); if the text
+    says nothing more than the shared word, every candidate stays (the caller then asks).
     """
     wanted = normalize(text or "")
     if not wanted or not parts:
@@ -125,4 +126,15 @@ def narrow_by_text(parts: list[Part], text: str | None) -> list[Part]:
     if exact:
         return exact
     containing = [p for p in parts if wanted in normalize(p.name)]
-    return containing if containing else list(parts)
+    return containing or [p for p in parts if _ends_with_keyword(wanted, p)] or list(parts)
+
+
+def _ends_with_keyword(wanted: str, part: Part) -> bool:
+    """True if `wanted` ends with one of the part's keywords as a whole number ("10k" is not the end of "110k")."""
+    for keyword in part.keywords.split(","):
+        key = normalize(keyword)
+        if key and wanted.endswith(key):
+            before = wanted[: -len(key)]
+            if not (before[-1:].isdigit() and key[0].isdigit()):
+                return True
+    return False

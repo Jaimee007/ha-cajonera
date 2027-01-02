@@ -47,16 +47,27 @@ async def resolve_parts(
     api, locations: dict[int, Location], *, pieza_pk: int | None, pieza_pks: list[int] | None, texto: str | None
 ) -> list[Part]:
     """The parts the request names: an id, the candidates Alexa resolved from a shared keyword, or a spoken name."""
-    if pieza_pk is not None:
-        return [await api.get_part(pieza_pk)]
-    if pieza_pks:
-        return [await api.get_part(pk) for pk in pieza_pks[:MAX_CANDIDATES]]
+    wanted = [pieza_pk] if pieza_pk is not None else list(pieza_pks or [])[:MAX_CANDIDATES]
+    found = [part for part in [await _part_if_exists(api, pk) for pk in wanted] if part is not None]
+    if found:
+        return found
+    # Every id is gone from InvenTree (the skill's model is older than the inventory): go by the words said.
     if (texto or "").strip():
         found = await candidate_parts(api, texto.strip(), locations)
         if found:
             return found
         return await _by_spoken_form(api, texto.strip(), locations)
     return []
+
+
+async def _part_if_exists(api, pk: int) -> Part | None:
+    """The part, or None if it was deleted from InvenTree. Any other failure is raised: it does not mean "deleted"."""
+    try:
+        return await api.get_part(pk)
+    except InvenTreeError as err:
+        if err.status == 404:
+            return None
+        raise
 
 
 async def _by_spoken_form(api, texto: str, locations: dict[int, Location]) -> list[Part]:

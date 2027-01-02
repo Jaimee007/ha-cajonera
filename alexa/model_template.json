@@ -412,6 +412,7 @@
             }
           ],
           "samples": [
+            "{producto}",
             "el de {producto}",
             "la de {producto}",
             "los de {producto}",

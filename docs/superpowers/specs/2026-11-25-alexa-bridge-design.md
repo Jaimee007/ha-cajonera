@@ -209,7 +209,8 @@ the skill's locale.
   intents with **carrier phrases** ("en el {cajon}", "el de {producto}", "{cantidad}" alone for numbers only) and
   removes the risky utterances: under Actualizar "hay {cantidad} {producto}", "quedan {cantidad} {producto}" and
   "tengo {cantidad} {producto}" (they set a quantity from what sounds like a comment), and the bare "{producto}"
-  under Consultar.
+  under Consultar. Since 0.5.1 the bare "{producto}" is an answer (`RespuestaPiezaIntent`): "m tres por ocho" alone is
+  how people answer "¿Cuál?", and with no question pending it does nothing.
 - Before writing, print a **diff summary** against the previous output file if it exists (parts added, removed,
   renamed, value count) and the warnings (parts left out, characters removed). Warn above 500 values, fail above
   20 000.
