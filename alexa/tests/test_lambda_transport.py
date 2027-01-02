@@ -129,7 +129,7 @@ def test_buscar_falls_back_to_inventree_read_only():
 
     r = lf.handle_event(SEARCH, FakeHA(lf.HAError("x", sent=True)), fallback)
     assert text_of(r) == "Está en el B3. Ahora no puedo encender el cajón." and not is_open(r)
-    assert seen["request"] == {"accion": "buscar", "pieza_pk": 5}
+    assert seen["request"] == {"accion": "buscar", "pieza_pk": 5, "texto": "huevos"}
 
 
 def test_fallback_deadline_uses_remaining_time():
@@ -355,3 +355,11 @@ def test_readonly_lookup_respects_its_own_deadline(monkeypatch):
     with pytest.raises(RuntimeError):  # it stops when its budget is spent instead of asking for every part
         lf.inventree_readonly({"accion": "buscar", "pieza_pks": [1, 2, 3, 4, 5]}, 0.5)
     assert time.monotonic() - started < 1.2  # near its budget, not 5 x its timeout
+
+
+def test_log_says_how_each_slot_was_understood_but_not_what_was_said():
+    slots = {
+        "producto": slot("producto", "tornillos secretos", [13, 14]), "cantidad": number(3), "uno": {"name": "uno"},
+        "cajon": slot("cajon", "zeta nueve", status="ER_SUCCESS_NO_MATCH"),
+    }
+    assert lf._slot_summary(slots) == ["producto:2", "cantidad:?", "uno:-", "cajon:0"]

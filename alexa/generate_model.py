@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from spoken import drawer_synonyms, number_to_spanish, plural_variants, spoken_forms  # noqa: F401 (number_word)
+from spoken import drawer_synonyms, name_variants, number_to_spanish, plural_variants, spoken_variants
 
 WARN_VALUES = 500  # Alexa recognises long lists worse
 MAX_VALUES = 20_000  # a hard limit of the platform
@@ -35,10 +35,9 @@ def number_word(n: int) -> str:
 
 def _forms_for(part: dict) -> list[str]:
     """Every spoken form of a part: its name first, then each keyword, plus the single-word plurals."""
-    forms: list[str] = []
-    sources = [part.get("name") or ""] + [k for k in (part.get("keywords") or "").split(",")]
-    for source in sources:
-        for form in spoken_forms(source):
+    forms: list[str] = name_variants(part.get("name") or "")
+    for keyword in (part.get("keywords") or "").split(","):
+        for form in spoken_variants(keyword):
             if form not in forms:
                 forms.append(form)
     for form in list(forms):

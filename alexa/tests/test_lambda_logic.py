@@ -22,7 +22,7 @@ def run(event, ha):
 # ---- slots
 
 def test_resolve_producto_one_id():
-    assert resolve_producto(slot("producto", "huevos", [5])) == {"pieza_pk": 5}
+    assert resolve_producto(slot("producto", "huevos", [5])) == {"pieza_pk": 5, "texto": "huevos"}
 
 
 def test_resolve_producto_several_ids_flattened_and_deduplicated():
@@ -64,12 +64,12 @@ def test_slot_number_and_uno():
 
 def test_add_with_number_sends_cantidad():
     req = build_request("AnadirInventarioIntent", {"producto": slot("producto", "huevos", [5]), "cantidad": number(6)})
-    assert req == {"accion": "anadir", "pieza_pk": 5, "cantidad": 6.0}
+    assert req == {"accion": "anadir", "pieza_pk": 5, "texto": "huevos", "cantidad": 6.0}
 
 
 def test_add_with_uno_sends_uno_and_no_cantidad():
     req = build_request("AnadirInventarioIntent", {"producto": slot("producto", "huevos", [5]), "uno": slot("uno", "un", ["un"])})
-    assert req == {"accion": "anadir", "pieza_pk": 5, "uno": True}
+    assert req == {"accion": "anadir", "pieza_pk": 5, "texto": "huevos", "uno": True}
 
 
 def test_add_without_either_sends_neither():
@@ -97,7 +97,7 @@ def test_answer_with_a_done_result_ends_the_session():
     ha = FakeHA(done("Hecho. He retirado 2 de Huevos del B1. Quedan 10."))
     r = run(intent_event("RestarInventarioIntent", {"producto": slot("producto", "huevos", [5]), "cantidad": number(2)}), ha)
     assert text_of(r) == "Hecho. He retirado 2 de Huevos del B1. Quedan 10." and not is_open(r)
-    assert ha.calls == [{"accion": "retirar", "pieza_pk": 5, "cantidad": 2.0}]
+    assert ha.calls == [{"accion": "retirar", "pieza_pk": 5, "texto": "huevos", "cantidad": 2.0}]
 
 
 def test_question_keeps_session_open_with_reprompt_and_stores_state():
@@ -129,16 +129,36 @@ def test_drawer_answer_fills_the_field():
 def test_pieza_answer_is_intersected_with_stored_candidates():
     """Review Focus 4: a shared keyword in the answer narrows the candidates, it does not start over."""
     opciones = [{"pieza_pk": 5, "nombre": "Tornillo M3x8"}, {"pieza_pk": 6, "nombre": "Tornillo M3x12"}]
-    ha = FakeHA(asks("pieza", "Hay Tornillo M3x8 y Tornillo M3x12. ¿Cuál?", opciones=opciones), done("Hecho."))
+    ha = FakeHA(asks("pieza", "Hay Tornillo M3x8 y Tornillo M3x12. ¿Cuál?", opciones=opciones))
     first = run(intent_event("AnadirInventarioIntent", {"producto": slot("producto", "tornillos", [5, 6, 9]), "cantidad": number(5)}), ha)
-    # "m3" matches both options (and a part that was never offered): still ambiguous, ask again without calling HA
+    # "m3" matches both options (and a part that was never offered): HA gets the two, with the words of this answer
     r = run(intent_event("RespuestaPiezaIntent", {"producto": slot("producto", "m3", [5, 6, 20])}, attrs=first["sessionAttributes"]), ha)
-    assert is_open(r) and r["sessionAttributes"]["pendiente"]["falta"] == "pieza" and len(ha.calls) == 1
-    assert "Tornillo M3x8" in text_of(r) and "Tornillo M3x12" in text_of(r)
+    assert is_open(r) and r["sessionAttributes"]["pendiente"]["falta"] == "pieza"
+    assert ha.calls[1] == {"accion": "anadir", "cantidad": 5.0, "pieza_pks": [5, 6], "texto": "m3"}
     # "ocho" narrows to one of the offered parts: HA is called with that part only
     r = run(intent_event("RespuestaPiezaIntent", {"producto": slot("producto", "ocho", [5, 77])}, attrs=first["sessionAttributes"]), ha)
-    assert not is_open(r)
-    assert ha.calls[1]["pieza_pk"] == 5 and "pieza_pks" not in ha.calls[1]
+    assert ha.calls[2]["pieza_pk"] == 5 and "pieza_pks" not in ha.calls[2]
+
+
+def test_answer_alexa_could_not_match_goes_to_ha_with_the_options():
+    """ "el de ocho" matches no value of the model, but HA can tell which of the options it names."""
+    opciones = [{"pieza_pk": 5, "nombre": "Tornillo M3x8"}, {"pieza_pk": 6, "nombre": "Tornillo M3x12"}]
+    ha = FakeHA(asks("pieza", "Hay Tornillo M3x8 y Tornillo M3x12. ¿Cuál?", opciones=opciones), done("Hecho."))
+    first = run(intent_event("AnadirInventarioIntent", {"producto": slot("producto", "tornillos", [5, 6]), "cantidad": number(5)}), ha)
+    answer = slot("producto", "ocho", status="ER_SUCCESS_NO_MATCH")
+    r = run(intent_event("RespuestaPiezaIntent", {"producto": answer}, attrs=first["sessionAttributes"]), ha)
+    assert ha.calls[1] == {"accion": "anadir", "cantidad": 5.0, "pieza_pks": [5, 6], "texto": "ocho"} and not is_open(r)
+
+
+def test_a_part_question_ha_keeps_asking_ends_at_the_panel():
+    """Every unclear answer is one more question from HA, so the limit of questions still closes the conversation."""
+    opciones = [{"pieza_pk": 5, "nombre": "A"}, {"pieza_pk": 6, "nombre": "B"}]
+    ha = FakeHA(asks("pieza", "Hay A y B. ¿Cuál?", opciones=opciones))
+    r = run(intent_event("AnadirInventarioIntent", {"producto": slot("producto", "x", [5, 6]), "cantidad": number(1)}), ha)
+    answer = {"producto": slot("producto", "ni idea", status="ER_SUCCESS_NO_MATCH")}
+    for _ in range(MAX_PREGUNTAS):
+        r = run(intent_event("RespuestaPiezaIntent", answer, attrs=r.get("sessionAttributes")), ha)
+    assert text_of(r) == PANEL and not is_open(r)
 
 
 def test_answer_outside_the_options_fails():
@@ -184,7 +204,7 @@ def test_new_order_replaces_pending_state():
     first = run(intent_event("AnadirInventarioIntent", {"producto": slot("producto", "huevos", [5])}), ha)
     r = run(intent_event("LocalizarInventarioIntent", {"producto": slot("producto", "tuercas", [8])}, attrs=first["sessionAttributes"]), ha)
     assert not is_open(r) and "pendiente" not in r.get("sessionAttributes", {})
-    assert ha.calls[1] == {"accion": "buscar", "pieza_pk": 8}
+    assert ha.calls[1] == {"accion": "buscar", "pieza_pk": 8, "texto": "tuercas"}
 
 
 def test_answer_without_pending_state_asks_what_to_do():
@@ -304,20 +324,18 @@ def test_ambiguous_answer_to_an_open_part_question_asks_ha_with_the_candidates()
         {"pieza_pk": 5, "nombre": "A"}, {"pieza_pk": 6, "nombre": "B"}]))
     first = run(intent_event("AnadirInventarioIntent", {"cantidad": number(3)}), ha)
     r = run(intent_event("RespuestaPiezaIntent", {"producto": slot("producto", "tornillos", [5, 6])}, attrs=first["sessionAttributes"]), ha)
-    assert ha.calls[1] == {"accion": "anadir", "cantidad": 3.0, "pieza_pks": [5, 6]}
+    assert ha.calls[1] == {"accion": "anadir", "cantidad": 3.0, "pieza_pks": [5, 6], "texto": "tornillos"}
     assert text_of(r) == "Hay A y B. ¿Cuál?" and r["sessionAttributes"]["pendiente"]["fallos"] == 0
 
 
 def test_still_ambiguous_after_narrowing_is_a_question_not_a_failure():
-    """The executor's Task 5 ruling: counted as a question; never "Sigue habiendo varias: ."."""
     opciones = [{"pieza_pk": 5, "nombre": "Tornillo M3x8"}, {"pieza_pk": 6, "nombre": "Tornillo M3x12"}, {"pieza_pk": 7, "nombre": "Tornillo M4"}]
-    ha = FakeHA(asks("pieza", "Hay tres. ¿Cuál?", opciones=opciones))
+    ha = FakeHA(asks("pieza", "Hay tres. ¿Cuál?", opciones=opciones), asks("pieza", "Hay dos. ¿Cuál?", opciones=opciones[:2]))
     first = run(intent_event("AnadirInventarioIntent", {"producto": slot("producto", "tornillos", [5, 6, 7]), "cantidad": number(2)}), ha)
     r = run(intent_event("RespuestaPiezaIntent", {"producto": slot("producto", "m tres", [5, 6, 99])}, attrs=first["sessionAttributes"]), ha)
     st = r["sessionAttributes"]["pendiente"]
-    assert st["fallos"] == 0 and st["preguntas"] == 2
-    assert "Tornillo M3x8" in text_of(r) and "Tornillo M3x12" in text_of(r) and "Tornillo M4" not in text_of(r)
-    assert ": ." not in text_of(r)
+    assert st["fallos"] == 0 and st["preguntas"] == 2 and ha.calls[1]["pieza_pks"] == [5, 6]
+    assert text_of(r) == "Hay dos. ¿Cuál?"
 
 
 # ---- The words the user said travel with the candidates Alexa resolved
@@ -328,9 +346,9 @@ def test_resolved_candidates_carry_the_spoken_text():
     assert req == {"accion": "anadir", "pieza_pks": [13, 14, 15, 2], "texto": "tornillos M3X8", "cantidad": 3.0}
 
 
-def test_one_resolved_part_does_not_need_the_text():
+def test_one_resolved_part_carries_the_text_too():
     req = build_request("AnadirInventarioIntent", {"producto": slot("producto", "huevos", [5]), "cantidad": number(3)})
-    assert req == {"accion": "anadir", "pieza_pk": 5, "cantidad": 3.0}
+    assert req == {"accion": "anadir", "pieza_pk": 5, "texto": "huevos", "cantidad": 3.0}
 
 
 def test_text_survives_the_questions_so_the_answer_can_still_be_narrowed():

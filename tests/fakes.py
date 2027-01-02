@@ -57,6 +57,8 @@ class FakeInventory:
 
     async def get_part(self, pk: int) -> Part:
         await self._io("get_part")
+        if pk not in self.parts:
+            raise InvenTreeError(f"GET /api/part/{pk}/: HTTP 404", status=404)
         return self.parts[pk]
 
     async def low_stock_parts(self) -> list[Part]:

@@ -99,3 +99,16 @@ def test_parts_named_is_empty_when_nothing_matches():
 
     assert parts_named(SCREWS, "arandelas") == [] and parts_named(SCREWS, "") == [] and parts_named(SCREWS, None) == []
     assert [x.name for x in parts_named(SCREWS, "tornillo m tres por doce")] == ["Tornillo M3x12"]
+
+
+def test_narrowing_understands_fillers_and_keywords():
+    caps = [Part(9, "Condensador 100nF", 0.0, 1.0, keywords="condensadores, 100 nano"),
+            Part(11, "Condensador 10uF", 0.0, 1.0, keywords="condensadores, 10 micro")]
+    assert [p.pk for p in narrow_by_text(caps, "condensador de cien nano")] == [9]
+    assert [p.pk for p in narrow_by_text(caps, "el diez micro")] == [11]
+    assert len(narrow_by_text(caps, "condensadores")) == 2
+
+
+def test_a_keyword_number_must_be_whole():
+    ohms = [Part(5, "Uno", 0.0, 1.0, keywords="1k"), Part(7, "Dos", 0.0, 1.0, keywords="10k")]
+    assert len(narrow_by_text(ohms, "resistencia 21k")) == 2  # "1k" is not the end of "21k": ask, do not guess

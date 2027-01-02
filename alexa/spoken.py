@@ -96,6 +96,47 @@ def spoken_forms(text: str) -> list[str]:
     return out
 
 
+_UNIT_WORDS = {"uf": ["microfaradios", "micro"], "nf": ["nanofaradios", "nano"], "pf": ["picofaradios", "pico"],
+               "mm": ["milímetros"], "cm": ["centímetros"]}
+
+
+def spoken_variants(text: str) -> list[str]:
+    """`spoken_forms` plus how people really say sizes and units: "M3x8" is "m tres por ocho", "100nF" is "cien nano"."""
+    cleaned = clean(text)
+    texts = [cleaned]
+    crossed = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " por ", cleaned)
+    if crossed != cleaned:
+        texts.append(crossed)
+    for unit, words in _UNIT_WORDS.items():
+        pattern = rf"(?<=\d)\s*{unit}\b"
+        for base in list(texts):
+            if re.search(pattern, base):
+                texts += [re.sub(pattern, f" {word}", base) for word in words]
+    return list(dict.fromkeys(form for t in texts for form in spoken_forms(t)))
+
+
+def name_variants(text: str) -> list[str]:
+    """`spoken_variants` of a part's NAME, also with "de" before a size ("resistencia de diez k") and with its first
+    word in the plural ("tornillos m tres por ocho"). The plain name always comes first."""
+    forms = spoken_variants(text)
+    first, _, rest = clean(text).partition(" ")
+    if not rest or any(c.isdigit() for c in first):
+        return forms
+    tails = [form[len(first) + 1:] for form in forms]
+    heads = [first] + _first_word_plural(first)
+    joins = [" ", " de "] if re.match(r"[a-zñ]?\d", rest) else [" "]
+    return list(dict.fromkeys(forms + [head + join + tail for head in heads for join in joins for tail in tails]))
+
+
+def _first_word_plural(word: str) -> list[str]:
+    """The plural of a name's first word: "tornillo" -> "tornillos", "condensador" -> "condensadores"."""
+    if len(word) < 4:
+        return []  # "led", "usb": not a word this rule knows how to make plural
+    if word[-1] in "aeiou":
+        return [word + "s"]
+    return [word + "es"] if word[-1] in "rnld" else []
+
+
 def plural_variants(form: str) -> list[str]:
     """Plural or singular of a SINGLE word: add "s" after a vowel, drop it after "as"/"os". Nothing else is guessed."""
     if not form or " " in form:

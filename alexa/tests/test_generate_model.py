@@ -86,7 +86,7 @@ def test_answer_intents_use_carrier_phrases(template):
     caj = intents(template)["RespuestaCajonIntent"]["samples"]
     assert "{cajon}" not in caj and any(s.startswith("en el") for s in caj)
     pieza = intents(template)["RespuestaPiezaIntent"]["samples"]
-    assert "{producto}" not in pieza
+    assert "{producto}" in pieza  # "m tres por ocho" alone answers "¿Cuál?"; with no question pending it does nothing
     assert "{cantidad}" in intents(template)["RespuestaCantidadIntent"]["samples"]  # a bare number is allowed there
 
 
